@@ -8327,8 +8327,18 @@ const ROLE_NEUTRAL_KEYS = ["name", "photoUrl", "email", "password", "weightUnit"
 
     const choices = (
       <div style={{ width: "100%", maxWidth: 520, margin: "0 auto", padding: pickerWide ? "0 40px" : "28px 20px 36px" }}>
+        {/* Signed in already, with no profile (Isaiah, 27 Nov: his brother
+            signed in with Google from the login screen and "just got sent back
+            to the homepage" every time). This picker looked exactly like the
+            first screen, so say what it is. */}
+        {existingUser && (
+          <div className="rounded-xl px-4 py-3 mb-4" style={{ background: `${C.blue}14`, border: `1px solid ${C.blue}55` }}>
+            <div className="text-[15px] font-semibold" style={{ color: C.text }}>You're signed in{existingUser.email ? ` as ${existingUser.email}` : ""}</div>
+            <div className="text-[13.5px] mt-0.5" style={{ color: C.sub }}>One last thing: pick one below and answer a few questions to finish setting up your account.</div>
+          </div>
+        )}
         <div style={{ fontSize: 12, letterSpacing: ".16em", textTransform: "uppercase", fontWeight: 600, color: C.sub, marginBottom: 14 }}>
-          Get started
+          {existingUser ? "Finish setting up" : "Get started"}
         </div>
         <div className="flex flex-col" style={{ gap: 12 }}>
           {roleCard("coach", Shield, C.orange, "I'm a coach",
@@ -8340,7 +8350,9 @@ const ROLE_NEUTRAL_KEYS = ["name", "photoUrl", "email", "password", "weightUnit"
         </div>
 
         <button onClick={onSwitchToLogin} className="w-full text-center" style={{ fontSize: 16, color: C.sub, marginTop: 26 }}>
-          Already have an account? <span style={{ color: C.blue, fontWeight: 700 }}>Log in</span>
+          {existingUser
+            ? <>Not you? <span style={{ color: C.blue, fontWeight: 700 }}>Sign out</span></>
+            : <>Already have an account? <span style={{ color: C.blue, fontWeight: 700 }}>Log in</span></>}
         </button>
         {/* Both stores want the policy readable BEFORE an account exists, not
             only from inside a signed-in session. */}
