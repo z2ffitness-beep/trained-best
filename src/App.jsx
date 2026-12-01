@@ -3190,7 +3190,7 @@ function intakeSheetSections(intake) {
   const sections = [
     { title: "About", rows: [row("Sex", i.sex), row("Age", age !== null && age !== undefined ? `${age}` : null), row("Height", height),
       row("Weight", i.weightLb ? `${i.weightLb} lb` : null)] },
-    { title: "Goals and sport", rows: [row("Goals", i.goals), row("Focus", sportNameOf(i)),
+    { title: "Goals and sport", rows: [row("Goals", i.goals), row("Biggest priority", i.priority || null), row("Focus", sportNameOf(i)),
       row("Season", i.sportSeason ? `${i.sportSeason}${i.sportSeasonEnd ? `, ends ${i.sportSeasonEnd}` : i.sportSeasonOpen ? ", no set end date" : ""}` : null),
       row("Level", i.sportLevel), row("Position or event", i.sportPosition),
       row("Practices / games a week", i.sportPractices !== undefined && i.sportPractices !== null ? `${i.sportPractices} / ${i.sportGames ?? 0}` : null),
@@ -7808,7 +7808,7 @@ const SIGNUP_KEYS = {
   // Sport lives here too. It has no screen of its own in the design and it
   // feeds the prompt, so it goes on the screen it is closest to rather than
   // being dropped - Isaiah's call, 15 Oct.
-  goal: ["goals", "experience", "🥊 Sport / Focus", "focusType", "isFighter", "discipline", "fightDate",
+  goal: ["goals", "priority", "experience", "🥊 Sport / Focus", "focusType", "isFighter", "discipline", "fightDate",
     "sportSeason", "sportSeasonEnd", "sportSeasonOpen", "sportPosition", "fightBooked", "sportOther", "sportLevel", "sportPractices", "sportGames",
     "recentDaysPerWeek", "lastConsistent"],
   // One screen, was three. Session style is gone as a question: the split is
@@ -7870,6 +7870,9 @@ const SIGNUP_V2_SECTIONS = {
   ],
   "🎯 Your Goal": [
     { step: "🎯 Goals", label: "What you want" },
+    // Isaiah, 1 Dec: his brother's lower back and glutes are weak, and the
+    // program never knew, because nothing asked. In their own words.
+    { step: "🔎 Biggest Priority", label: "The one thing to work on" },
     { step: "🥊 Sport / Focus", label: "Main focus" },
     // Was a screen of its own that was skipped for everyone but fighters.
     // Inline and conditional says the same thing without the empty step.
@@ -9247,6 +9250,28 @@ function OnboardingStepBodyRest({ role, stepName, data, setData, set }) {
         </div>
       );
     }
+    case "🔎 Biggest Priority": {
+      const ideas = ["Weak lower back", "Weak glutes", "Core strength", "Posture", "Explosiveness", "Conditioning", "Upper body strength", "Mobility", "Losing belly fat"];
+      const text = data.priority || "";
+      const add = (t) => set("priority", text.trim() ? (text.includes(t) ? text : `${text.trim()}, ${t.toLowerCase()}`) : t);
+      return (
+        <div>
+          <p className="text-[12.5px] mb-3" style={{ color: C.sub }}>
+            Your biggest weakness, or the one thing you most want to improve, in your own words. Your program will put it first.
+          </p>
+          <textarea rows={3} value={text} onChange={e => set("priority", e.target.value.slice(0, 300))}
+            placeholder="e.g. My lower back and glutes are weak and get sore after long days"
+            className="w-full rounded-lg px-3.5 py-3 text-[15px]"
+            style={{ background: C.panel, border: `1px solid ${C.border}`, color: C.text, outline: "none", resize: "vertical" }} />
+          <div className="flex flex-wrap gap-2 mt-2.5">
+            {ideas.map(t => (
+              <button key={t} type="button" onClick={() => add(t)} className="rounded-full px-3 py-1.5 text-[12.5px]"
+                style={{ background: C.panel, border: `1px solid ${C.border}`, color: C.sub }}>+ {t}</button>
+            ))}
+          </div>
+        </div>
+      );
+    }
     case "🎯 Goals": {
       const current = data.goals || [];
       return (
@@ -10618,7 +10643,9 @@ Athlete intake:
 - Sleep: ${SLEEP_OPTIONS.find(o => o.key === intake.sleep)?.label || "not asked"} a night
 - Other sport or training outside this program: ${OTHER_TRAINING_OPTIONS.find(o => o.key === intake.otherTraining)?.label || "not asked"} a week
 - Goals: ${(intake.goals || []).join(", ") || "General fitness"}
-- Competition date: ${intake.fightDate ? `${intake.fightDate}, ${Math.max(1, Math.round((new Date(intake.fightDate) - new Date()) / (1000*60*60*24*7)))} weeks out` : "none"}
+${(intake.priority || "").trim() ? `- THEIR #1 PRIORITY, in their own words: "${String(intake.priority).trim().slice(0, 300)}"
+  * This is what they most want fixed. Every training day must visibly work on it: at least one main or accessory exercise each day aimed at it, progressed across the phases, and say in rationale paragraph 1 how the program addresses it. A weak area (lower back, glutes, core, a weak side) gets direct strengthening work built up gradually, not avoided. If it describes pain rather than weakness, treat it with the injury rules below.
+` : ""}- Competition date: ${intake.fightDate ? `${intake.fightDate}, ${Math.max(1, Math.round((new Date(intake.fightDate) - new Date()) / (1000*60*60*24*7)))} weeks out` : "none"}
 - Injuries: ${injuryLines(intake)}
   * Each one reads "area — what it is, whether it is a problem now". Treat "bothering them now" as a CURRENT injury and "had it before" as a PREVIOUS one, per the rules further down.
   * The KIND changes what to do, not just the area. Tendon pain wants controlled loading, not avoidance. A sprain or instability wants stability and controlled range. Joint pain or arthritis wants the range limited and the joint kept out of deep loaded flexion. Nerve pain wants nothing that reproduces the symptoms at all. Post-surgery wants the most conservative reading of everything above. "Not sure" wants the cautious option.
@@ -12851,7 +12878,7 @@ function waitForNextCheck(ms) {
 async function waitForBuild(id, { totalDays, onFraction, scope }) {
   const began = Date.now();
   let misses = 0;
-  let lastChars = -1;
+  let lastChars = null;
   let lastMoved = Date.now();
   for (;;) {
     const { data, error } = await supabase.from("program_builds")
@@ -12869,8 +12896,11 @@ async function waitForBuild(id, { totalDays, onFraction, scope }) {
         clearPendingBuild(scope);
         throw new Error(data.error || "The build stopped partway through. Tap Try Again.");
       }
-      const chars = Number(data.progress?.chars) || 0;
-      if (chars !== lastChars) { lastChars = chars; lastMoved = Date.now(); }
+      // Any change counts as moving, the server's heartbeat included (1 Dec):
+      // the model can think for minutes before its first word, and judging by
+      // text alone replaced builds that were working.
+      const sig = JSON.stringify(data.progress || {});
+      if (sig !== lastChars) { lastChars = sig; lastMoved = Date.now(); }
       // Measured on this phone's own clock, from the moment it started looking,
       // so a phone that was away doesn't count the time it wasn't checking.
       if (Date.now() - lastMoved > BUILD_STALL_MS || Date.now() - Date.parse(data.created_at) > BUILD_STALE_MS) {
@@ -13579,7 +13609,7 @@ function ModeSwitch({ training, onChange, className = "mb-4" }) {
 // those three taken out - and it renders through the same step bodies, so the
 // questions can never drift apart from the ones athletes answer.
 const TRAINING_INTAKE_STEPS = [
-  "💪 Training Experience", "🔋 Training Lately", "🧬 Sex", "🥊 Sport / Focus", "🥋 Sport Details", "🏟️ Sport Profile", "🎯 Goals",
+  "💪 Training Experience", "🔋 Training Lately", "🧬 Sex", "🥊 Sport / Focus", "🥋 Sport Details", "🏟️ Sport Profile", "🎯 Goals", "🔎 Biggest Priority",
   "❤️ Health Questions", "🧍 Movement Check", "🩹 Injuries", "🎂 Birthday", "📏 Height", "⚖️ Weight",
   "📅 Training Schedule", "🧩 Session Style", "🏋️ Equipment", "🏃 Other Training", "🌙 Sleep",
 ];

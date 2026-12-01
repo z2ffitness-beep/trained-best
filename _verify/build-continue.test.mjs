@@ -30,7 +30,10 @@ const sse = (chunks, delay) => {
   return new ReadableStream({ async start(c) {
     for (const t of chunks) {
       if (delay) await new Promise(r => setTimeout(r, delay));
-      try { c.enqueue(enc.encode(`data: ${JSON.stringify({ type: "content_block_delta", delta: { type: "text_delta", text: t } })}\n\n`)); } catch { return; }
+      // "~think" stands for a thinking event: the model working, no text yet.
+      const evt = t === "~think" ? { type: "content_block_delta", delta: { type: "thinking_delta", thinking: "..." } }
+        : { type: "content_block_delta", delta: { type: "text_delta", text: t } };
+      try { c.enqueue(enc.encode(`data: ${JSON.stringify(evt)}\n\n`)); } catch { return; }
     }
     try {
       c.enqueue(enc.encode(`data: ${JSON.stringify({ type: "message_delta", delta: { stop_reason: "end_turn" } })}\n\n`));
@@ -121,6 +124,36 @@ test("a hand-off can only be claimed once, and only by the build's owner", async
   await mod.default({ method: "POST", headers: { authorization: "Bearer user-token", host: "trained.test" },
     body: { id: ID, continueBuild: true, hop: 9, messages: [{ role: "user", content: "x" }] } }, r2);
   assert.equal(r2.statusCode, 400);
+});
+
+test("a run still thinking when time runs out starts over on the faster model, and finishes", async () => {
+  reset();
+  anthropic = [{ chunks: Array.from({ length: 20 }, () => "~think"), delay: 40 }, { chunks: ['{"days":[]}'], delay: 0 }];
+  await start();
+  await until(() => row?.status === "done");
+  assert.equal(handoffs.length, 1);
+  assert.equal(sent[1].model, "claude-sonnet-4-6", "the retry uses the fallback model");
+  assert.equal(sent[1].messages.length, 1, "nothing to continue from: a clean start");
+  assert.equal(row.result, '{"days":[]}');
+});
+
+test("thinking before the first word still writes a heartbeat the phone can see", async () => {
+  reset();
+  process.env.BUILD_RUN_BUDGET_MS = "250";
+  const beats = [];
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = async (url, opts = {}) => {
+    if (String(url).includes("/rest/v1/program_builds") && (opts.method || "GET") === "PATCH") {
+      const b = JSON.parse(opts.body); if (b.progress?.beat) beats.push(b.progress);
+    }
+    return origFetch(url, opts);
+  };
+  anthropic = [{ chunks: ["~think", "~think", "~think", "done"], delay: 30 }];
+  await start();
+  await until(() => row?.status === "done");
+  globalThis.fetch = origFetch;
+  assert.ok(beats.length >= 1, "a progress write carried a heartbeat");
+  assert.equal(beats[0].chars, 0, "written while there was no text yet");
 });
 
 test("joining a told-to-continue reply drops what it repeated", () => {

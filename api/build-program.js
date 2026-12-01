@@ -69,7 +69,10 @@ function supabaseRest(token) {
 // Reads Anthropic's stream to the end, reporting the text as it grows.
 // shouldStop() true ends it early (the run is out of time); cut tells the
 // caller it ended that way, with the text so far.
-async function readStream(response, onText, shouldStop = () => false) {
+// onAlive fires on every event, text or not (Isaiah, 1 Dec): the model can
+// think for minutes before it writes a word, and a build that looked silent
+// was taken for dead and replaced while it was working.
+async function readStream(response, onText, shouldStop = () => false, onAlive = () => {}) {
   const reader = response.body.getReader();
   const decoder = new TextDecoder();
   let buffer = "";
@@ -92,6 +95,7 @@ async function readStream(response, onText, shouldStop = () => false) {
       if (!raw || raw === "[DONE]") continue;
       let evt;
       try { evt = JSON.parse(raw); } catch { continue; }
+      onAlive();
       if (evt.type === "content_block_delta" && evt.delta?.type === "text_delta") {
         text += evt.delta.text;
         onText(text);
@@ -165,12 +169,17 @@ async function runBuild({ id, payload, apiKey, rest, partial = "", hop = 0, hand
 
     let lastSent = 0;
     let pending = null;
-    const { text: more, stopReason, cut } = await readStream(response, (soFar) => {
+    let soFarText = "";
+    // beat changes on every progress write, so the phone sees a build that
+    // is thinking as alive even before its first word.
+    const beat = () => {
       const now = Date.now();
       if (now - lastSent < PROGRESS_EVERY_MS) return;
       lastSent = now;
-      pending = patch({ progress: progressCounts(joinContinuation(partial, soFar, asked)) });
-    }, () => Date.now() - started > RUN_BUDGET_MS);
+      pending = patch({ progress: { ...progressCounts(joinContinuation(partial, soFarText, asked)), beat: now } });
+    };
+    const { text: more, stopReason, cut } = await readStream(response, (soFar) => { soFarText = soFar; beat(); },
+      () => Date.now() - started > RUN_BUDGET_MS, beat);
     if (pending) await pending;
     const text = joinContinuation(partial, more, asked);
 
@@ -248,8 +257,12 @@ export default async function handler(req, res) {
       method: "PATCH", body: { stop_reason: `run:${hop}` }, prefer: "return=representation",
     });
     const rows = claim.ok ? await claim.json().catch(() => []) : [];
-    if (!rows[0]?.result) return res.status(409).json({ error: "That build is not waiting to continue." });
-    waitUntil(runBuild({ id: body.id, payload, apiKey, rest, partial: rows[0].result, hop, handOff }));
+    if (!rows.length) return res.status(409).json({ error: "That build is not waiting to continue." });
+    // A run that ran out of time before writing anything (still thinking)
+    // hands on an empty text: start again, on the faster model this time.
+    const partial = rows[0].result || "";
+    const next = partial ? payload : { ...payload, model: FALLBACK_MODEL };
+    waitUntil(runBuild({ id: body.id, payload: next, apiKey, rest, partial, hop, handOff }));
     return res.status(202).json({ id: body.id });
   }
 
