@@ -8134,7 +8134,7 @@ const ROLE_NEUTRAL_KEYS = ["name", "photoUrl", "email", "password", "weightUnit"
     // 3. health
     "🩹 Injuries",
     // 4. programming
-    "💪 Training Experience", "🔋 Training Lately", "🥊 Sport / Focus", "🥋 Sport Details", "🏟️ Sport Profile", "🎯 Goals",
+    "💪 Training Experience", "🔋 Training Lately", "🥊 Sport / Focus", "🥋 Sport Details", "🏟️ Sport Profile", "🎯 Goals", "🔎 Biggest Priority",
     "📅 Training Schedule", "🧩 Session Style", "🏋️ Equipment", "🏃 Other Training", "🌙 Sleep",
     "❤️ Health Questions", "🧍 Movement Check",
     "📸 Profile Photo",
@@ -12417,6 +12417,21 @@ function isIOSDevice() {
 
 // How long of a pause ends listening by itself.
 const QUIET_STOP_MS = 10000;
+const SPEECH_MODE_KEY = "tb-speech-mode";
+
+// The browser's results for one run, joined. iPhone's long run sometimes hands
+// back each new result as the whole sentence so far, so a result that starts
+// with everything before it replaces it instead of repeating it.
+function mergeSpeechResults(parts) {
+  let out = "";
+  for (const raw of parts) {
+    const t = String(raw || "").trim();
+    if (!t) continue;
+    if (out && t.toLowerCase().startsWith(out.toLowerCase())) out = t;
+    else out = out ? `${out} ${t}` : t;
+  }
+  return out;
+}
 
 function useSpeechToText(text, setText) {
   const [listening, setListening] = useState(false);
@@ -12454,38 +12469,67 @@ function useSpeechToText(text, setText) {
     setListening(false);
   };
 
+  // Isaiah, 2 Dec: "it only works for a few words and it just stops".
+  // One phrase at a time means a restart after every pause, and iPhone often
+  // refuses a restart it didn't see a tap for. So an iPhone now listens in
+  // one long run first, the way other phones do. If that run hears speech but
+  // hands back no words (the 31 Oct problem), it drops to a phrase at a time
+  // and remembers that for this phone.
+  const iosLong = () => {
+    try { return localStorage.getItem(SPEECH_MODE_KEY) !== "phrase"; } catch { return true; }
+  };
   const listenOnce = () => {
     const Ctor = speechRecognitionCtor();
     if (!Ctor || !wantRef.current) return;
     const rec = new Ctor();
+    const longRun = !ios || iosLong();
     rec.lang = (typeof navigator !== "undefined" && navigator.language) || "en-US";
-    rec.continuous = !ios;
+    rec.continuous = longRun;
     rec.interimResults = true;
     rec.maxAlternatives = 1;
-    let finals = "";
-    // The words still waiting to be marked final. Kept when a phrase ends
-    // (Isaiah, 4 Nov): iPhone often ends a phrase before marking its last
-    // words final, and dropping them is how half a sentence went missing.
-    let interim = "";
+    // Everything this run has heard, final or not. Words not yet marked
+    // final when a phrase ends are kept too (4 Nov): dropping them is how
+    // half a sentence went missing.
+    let heardRun = "";
+    let gotWords = false;
+    let silentTimer = null;
+    const clearSilent = () => { if (silentTimer) { clearTimeout(silentTimer); silentTimer = null; } };
     rec.onresult = (e) => {
+      gotWords = true;
+      clearSilent();
       heardRef.current = true;
       lastHeardAt.current = Date.now();
       hiccups.current = 0;
       clearQuiet();
-      interim = "";
-      finals = "";
-      for (let i = 0; i < e.results.length; i++) {
-        const t = e.results[i][0]?.transcript || "";
-        if (e.results[i].isFinal) finals += t; else interim += t;
-      }
-      setText([keptRef.current, (finals + " " + interim).trim()].filter(Boolean).join(" "));
+      heardRun = mergeSpeechResults(Array.from(e.results, r => r[0]?.transcript || ""));
+      setText([keptRef.current, heardRun].filter(Boolean).join(" "));
     };
+    if (ios && longRun) {
+      // Speech heard, no words back: this phone's long run is the kind that
+      // returns nothing. Switch, and carry on without the person noticing.
+      rec.onspeechstart = () => {
+        if (gotWords || silentTimer) return;
+        silentTimer = setTimeout(() => {
+          silentTimer = null;
+          if (gotWords || !wantRef.current) return;
+          try { localStorage.setItem(SPEECH_MODE_KEY, "phrase"); } catch { /* private mode */ }
+          lastHeardAt.current = Date.now();
+          try { rec.abort(); } catch { /* already ended */ }
+        }, 3500);
+      };
+    }
     rec.onerror = (e) => {
       const code = e?.error;
       if (code === "no-speech" || code === "aborted") return; // a pause, not a failure
-      // A brief hiccup on the phone: let onend start the next phrase rather
-      // than ending everything. Five in a row is not a hiccup.
+      // A brief hiccup on the phone: let onend start again rather than
+      // ending everything. Five in a row is not a hiccup.
       if ((code === "network" || code === "audio-capture") && ++hiccups.current < 5) return;
+      // A refused restart after words were already heard is not a blocked
+      // microphone: keep what was said and say how to carry on.
+      if ((code === "not-allowed" || code === "service-not-allowed") && heardRef.current) {
+        stoppedOnItsOwn("Paused. What you said is kept: tap the mic to keep going.");
+        return;
+      }
       wantRef.current = false;
       setError(code === "not-allowed"
         ? "The microphone is blocked for this site. Allow it in your phone's settings, or tap the box and use the mic on your keyboard."
@@ -12494,7 +12538,8 @@ function useSpeechToText(text, setText) {
           : "Listening stopped. Tap the box and use the mic on your keyboard, or try the mic again.");
     };
     rec.onend = () => {
-      const heard = [finals.trim(), interim.trim()].filter(Boolean).join(" ");
+      clearSilent();
+      const heard = heardRun.trim();
       if (heard) { keptRef.current = [keptRef.current, heard].filter(Boolean).join(" "); emptyRuns.current = 0; lastHeardAt.current = Date.now(); setText(keptRef.current); }
       else emptyRuns.current += 1;
       if (!wantRef.current) { clearQuiet(); setListening(false); return; }
@@ -12507,8 +12552,8 @@ function useSpeechToText(text, setText) {
           : "Not picking anything up. Tap the box and use the mic on your keyboard instead.");
         return;
       }
-      // Still meant to be listening: pick up the next phrase, after a short
-      // breath so the phone accepts the restart, and once more if it refuses.
+      // Still meant to be listening: pick up again, after a short breath so
+      // the phone has let go of the microphone, and retry if it refuses.
       const again = (tries) => {
         restartTimer.current = setTimeout(() => {
           restartTimer.current = null;
@@ -12518,9 +12563,9 @@ function useSpeechToText(text, setText) {
             if (tries > 0) again(tries - 1);
             else stoppedOnItsOwn("Listening stopped. What you said is kept: tap the mic to keep going.");
           }
-        }, ios ? 250 : 120);
+        }, ios ? 400 : 120);
       };
-      again(2);
+      again(3);
     };
     recRef.current = rec;
     rec.start();

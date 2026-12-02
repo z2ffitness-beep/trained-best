@@ -118,7 +118,7 @@ test("closing the generator and opening it again picks up the same build", () =>
   assert.equal((src.match(/<AIProgramGenerator\s+intake=\{[^\n]*\}\s+athleteId=\{/g) || []).length, 3, "every coach screen says whose build it is");
 });
 test("quitting the app mid-signup-build finishes it on the next open", () => {
-  assert.ok(/if \(!readPendingBuild\(`first:\$\{id\}`\)\) return;/.test(src));
+  assert.ok(/if \(!readPendingBuild\(`first:\$\{id\}`\)\) \{/.test(src));
 });
 test("checks again the moment the app comes back to the front", () => {
   assert.ok(/document\.addEventListener\("visibilitychange", onVis\)/.test(src));

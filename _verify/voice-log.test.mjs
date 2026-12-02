@@ -12,7 +12,7 @@ const src = fs.readFileSync(APP, "utf8");
 const H = await load(APP, [
   { name: "VOICE_FIELDS", kind: "const" }, { name: "VOICE_LIMITS", kind: "const" },
   { name: "VOICE_MODE_WORDS", kind: "const" },
-  "voiceLogSystem", "normalizeVoiceLog", "describeVoiceSet",
+  "voiceLogSystem", "normalizeVoiceLog", "describeVoiceSet", "mergeSpeechResults",
 ]);
 
 let passed = 0;
@@ -93,13 +93,18 @@ test("the activity date says Select date, not an empty box (4 Nov)", () => {
 
 test("iPhone: listens a phrase at a time and keeps going, and says when it hears nothing", () => {
   const hook = src.slice(src.indexOf("function useSpeechToText"), src.indexOf("function VoiceLogSheet"));
-  assert.ok(/rec\.continuous = !ios/.test(hook), "iPhone is still put in the continuous mode that returns nothing");
+  // 2 Dec, "only works for a few words and it just stops": iPhone refuses
+  // restarts, so it listens in one long run, and drops to a phrase at a time
+  // only on a phone whose long run hears speech but returns no words.
+  assert.ok(/const longRun = !ios \|\| iosLong\(\);/.test(hook) && /rec\.continuous = longRun;/.test(hook), "iPhone restarts after every pause again");
+  assert.ok(/localStorage\.setItem\(SPEECH_MODE_KEY, "phrase"\)/.test(hook), "a phone whose long run returns nothing is stuck with it");
+  assert.ok(/code === "service-not-allowed"\) && heardRef\.current/.test(hook), "a refused restart is reported as a blocked microphone");
   assert.ok(/\/\/ Still meant to be listening[\s\S]{0,200}const again = \(tries\) =>/.test(hook), "it stops after the first pause");
   // 4 Nov, "it just stops in the middle": restart after a short breath and
   // retry if refused; stop on real silence measured in time, not on a count
   // of refused restarts; ride out small errors; always say when it stopped.
-  assert.ok(/\}, ios \? 250 : 120\);/.test(hook), "it restarts the instant a phrase ends, which iPhone refuses");
-  assert.ok(/again\(2\);/.test(hook), "a refused restart is not retried");
+  assert.ok(/\}, ios \? 400 : 120\);/.test(hook), "it restarts the instant a phrase ends, which iPhone refuses");
+  assert.ok(/again\(3\);/.test(hook), "a refused restart is not retried");
   assert.ok(/Date\.now\(\) - lastHeardAt\.current > QUIET_STOP_MS/.test(hook), "it stops on a count of attempts again");
   assert.ok(!/emptyRuns\.current >= 12/.test(hook), "the attempt count that stopped it mid-sentence is back");
   assert.ok(/\(code === "network" \|\| code === "audio-capture"\) && \+\+hiccups\.current < 5/.test(hook), "one hiccup ends listening");
@@ -107,8 +112,14 @@ test("iPhone: listens a phrase at a time and keeps going, and says when it hears
   assert.ok(/keptRef\.current = \[keptRef\.current, heard\]/.test(hook), "earlier phrases are lost on restart");
   // 4 Nov: words iPhone had not yet marked final when the phrase ended are
   // kept too. Dropping them is how half a sentence went missing.
-  assert.ok(/const heard = \[finals\.trim\(\), interim\.trim\(\)\]/.test(hook), "the last words of a phrase are dropped again");
+  assert.ok(/const heard = heardRun\.trim\(\);/.test(hook) && /mergeSpeechResults\(Array\.from\(e\.results/.test(hook), "the last words of a phrase are dropped again");
   assert.ok(/Not picking anything up/.test(hook), "silence leaves the athlete guessing");
+});
+
+test("a long run that repeats the sentence so far is not doubled", () => {
+  assert.equal(H.mergeSpeechResults(["swap the", "swap the bench for", "swap the bench for dumbbells"]), "swap the bench for dumbbells");
+  assert.equal(H.mergeSpeechResults(["make day one", " shorter", ""]), "make day one shorter");
+  assert.equal(H.mergeSpeechResults([]), "");
 });
 
 test("read back in words", () => {

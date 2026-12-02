@@ -22,7 +22,7 @@ test("the service worker shows a push and opens the app on tap", () => {
 });
 
 test("both settings screens offer the switch", () => {
-  assert.equal((app.match(/<PhoneNotificationsCard userId=\{state\.me\.id\} \/>/g) || []).length, 2);
+  assert.equal((app.match(/<PhoneNotificationsCard userId=\{state\.me\.id\} notify=\{/g) || []).length, 2);
 });
 
 test("the app subscribes with the key the server hands out and saves the phone", () => {
