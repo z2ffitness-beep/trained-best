@@ -149,7 +149,7 @@ test("the report email goes to the support address with the details", () => {
 // ---------- joining a coach ----------
 test("joining a coach goes through join_coach_by_code, never a direct coach_id write", () => {
   assert.ok(/rpc\("join_coach_by_code", \{ p_code: clean \}\)/.test(src));
-  assert.equal((src.match(/joinCoachByCode\(/g) || []).length, 4, "the helper plus its three callers");
+  assert.equal((src.match(/joinCoachByCode\(/g) || []).length, 5, "the helper plus its four callers (the join link prompt is the fourth)");
   assert.ok(!/update\(\{ coach_id: coach\.id/.test(src));
   assert.ok(!/update\(\{ coach_id: coachId \}\)/.test(src));
 });

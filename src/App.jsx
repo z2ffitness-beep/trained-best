@@ -763,8 +763,12 @@ try {
 // their logo, name and colour on the welcome and sign-in screens, and fills
 // the code in for them when they choose "I have a coach".
 const JOIN_CODE_KEY = "tb_join_code";
+const JOIN_NAME_KEY = "tb_join_name";
 function joinCodeFromLink() {
   try { return localStorage.getItem(JOIN_CODE_KEY) || null; } catch { return null; }
+}
+function joinNameFromLink() {
+  try { return localStorage.getItem(JOIN_NAME_KEY) || null; } catch { return null; }
 }
 (function readJoinLink() {
   try {
@@ -772,6 +776,9 @@ function joinCodeFromLink() {
     const code = (raw || "").trim().toUpperCase();
     if (!/^[A-Z0-9]{6}$/.test(code)) return;
     localStorage.setItem(JOIN_CODE_KEY, code);
+    // The client's first name, when the coach added them by name (5 Dec).
+    const name = (new URLSearchParams(window.location.search).get("name") || "").trim().slice(0, 40);
+    if (name) localStorage.setItem(JOIN_NAME_KEY, name);
     // Someone already signed in keeps their own coach's brand; the link is
     // for the first screens only.
     supabase.auth.getSession().then(({ data: auth }) => auth?.session ? null : supabase.rpc("coach_by_invite_code", { p_code: code })).then((res) => {
@@ -8009,6 +8016,7 @@ function Onboarding({ onComplete, onSwitchToLogin, existingUser = null }) {
     ...(existingUser?.user_metadata?.full_name ? { name: existingUser.user_metadata.full_name } : {}),
     // From the coach's join link, so "I have a coach" opens with it filled in.
     ...(joinCodeFromLink() ? { inviteCode: joinCodeFromLink() } : {}),
+    ...(!existingUser?.user_metadata?.full_name && joinNameFromLink() ? { name: joinNameFromLink() } : {}),
     ...(draft?.data || {}),
   });
   const set = (k, v) => setData(d => ({ ...d, [k]: v }));
@@ -13556,6 +13564,187 @@ function CoachTodayPanel({ state, nav }) {
   );
 }
 
+// Add a client by name and phone or email (a user's request, 5 Dec: "give
+// coaches the option to add clients manually, not only through a code", and
+// "send a text or email so the client can confirm and accept that coach").
+// The coach types who they're adding; the message goes from the coach's own
+// phone (Messages or Mail opens with it written), so it arrives from someone
+// the client knows. The link in it fills in the coach's code and the
+// client's name, and someone who already has an account is asked to accept.
+function clientInviteLink(code, name) {
+  if (typeof window === "undefined") return "";
+  const first = (name || "").trim().split(/\s+/)[0] || "";
+  return `${window.location.origin}/?join=${code || ""}${first ? `&name=${encodeURIComponent(first)}` : ""}`;
+}
+function clientInviteMessage({ code, coachName, clientName }) {
+  const first = (clientName || "").trim().split(/\s+/)[0];
+  const hello = first ? "Hi " + first + ", it's " : "It's ";
+  return hello + (coachName || "your coach") + ". I'd like to coach you on Trained.best. " +
+    "Tap this link to accept and set up your account: " + clientInviteLink(code, clientName) + "\n\n" +
+    "If it asks for a coach code, it's " + code + ".";
+}
+function smsHref(phone, body) {
+  const digits = (phone || "").replace(/[^\d+]/g, "");
+  // iPhone reads the message after "&", Android after "?".
+  const sep = isIOSDevice() ? "&" : "?";
+  return `sms:${digits}${sep}body=${encodeURIComponent(body)}`;
+}
+function mailHref(email, body, coachName) {
+  const subject = `${coachName || "Your coach"} invited you to Trained.best`;
+  return `mailto:${encodeURIComponent((email || "").trim())}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`;
+}
+
+function AddClientSheet({ inviteCode, coachName }) {
+  const [name, setName] = useState("");
+  const [contact, setContact] = useState("");
+  const [sent, setSent] = useState(null);
+  const [copied, setCopied] = useState(false);
+  const isEmail = /@/.test(contact);
+  const isPhone = !isEmail && (contact.replace(/\D/g, "").length >= 7);
+  const message = clientInviteMessage({ code: inviteCode, coachName, clientName: name });
+  const ready = !!name.trim() && (isEmail || isPhone);
+
+  if (!inviteCode) {
+    return <p className="text-[15px]" style={{ color: C.sub }}>Your invite code is still being set up. Log out and back in to load it.</p>;
+  }
+  return (
+    <div>
+      <p className="text-[15px] mb-4" style={{ color: C.sub }}>
+        Add their name and phone number or email. Your phone writes the invite for you. They tap the link,
+        accept you as their coach, and land on your client list.
+      </p>
+      <Field label="Client's name">
+        <input style={inputStyle} placeholder="e.g. Jordan Smith" value={name} autoComplete="off"
+          onChange={e => setName(e.target.value.slice(0, 60))} />
+      </Field>
+      <Field label="Phone number or email">
+        <input style={inputStyle} placeholder="e.g. 416 555 0123 or jordan@email.com" value={contact}
+          inputMode={isEmail ? "email" : "text"} autoComplete="off" autoCapitalize="none"
+          onChange={e => setContact(e.target.value.slice(0, 120))} />
+      </Field>
+      {sent ? (
+        <div className="rounded-xl p-3 mb-3 text-[13.5px]" style={{ background: `${C.olive}14`, border: `1px solid ${C.olive}55`, color: C.olive }}>
+          {sent === "text" ? "Messages opened" : "Mail opened"} with the invite. Send it, and {name.trim().split(/\s+/)[0] || "they"} will
+          show up on your client list once they accept.
+        </div>
+      ) : null}
+      <a href={ready ? (isEmail ? mailHref(contact, message, coachName) : smsHref(contact, message)) : undefined}
+        onClick={(e) => { if (!ready) { e.preventDefault(); return; } setSent(isEmail ? "email" : "text"); }}
+        aria-disabled={!ready}
+        className="w-full rounded-full flex items-center justify-center gap-2 text-[15px] font-bold mb-2"
+        style={{
+          height: 48, textDecoration: "none",
+          color: ready ? "#fff" : C.faint,
+          background: ready ? `linear-gradient(180deg, ${C.gradFrom}, ${C.gradTo})` : C.border,
+        }}>
+        <Send size={16} /> {isEmail ? "Email the invite" : "Text the invite"}
+      </a>
+      {!ready && (name.trim() || contact.trim()) ? (
+        <p className="text-[12.5px] mb-2 text-center" style={{ color: C.sub }}>
+          {!name.trim() ? "Add their name." : "Add a phone number or an email."}
+        </p>
+      ) : null}
+
+      <div className="rounded-xl p-4 text-center mt-4" style={{ background: C.bg, border: `1px solid ${C.border}` }}>
+        <div className="text-[11px] uppercase tracking-widest font-semibold mb-1" style={{ color: C.sub }}>Or give them your code</div>
+        <div className="font-mono font-bold" style={{ fontSize: 28, letterSpacing: 6, color: C.orange }}>{inviteCode}</div>
+        <button type="button" className="text-[13px] font-semibold mt-1" style={{ color: C.text }}
+          onClick={async () => {
+            try { await navigator.clipboard.writeText(inviteCode); setCopied(true); setTimeout(() => setCopied(false), 2000); }
+            catch { /* clipboard blocked: the code is on screen */ }
+          }}>
+          {copied ? "Copied" : "Copy code"}
+        </button>
+        <p className="text-[12px] mt-1" style={{ color: C.faint }}>
+          New clients choose "I have a coach" when they sign up. Anyone with an account joins from Profile, Join your coach.
+        </p>
+      </div>
+    </div>
+  );
+}
+
+// Someone signed in opens a coach's join link (5 Dec: "I had trouble using
+// the join code"). The link used to be read only on the signup screens, so a
+// signed-in person tapping it saw their own Home and nothing else. Now they
+// are asked, by name, whether to accept that coach.
+function applyJoinedCoach(setState, row) {
+  setState(s => ({
+    ...s,
+    me: { ...s.me, coachId: row.id, hasCoach: true, selfGuided: false },
+    coachProfile: {
+      ...s.coachProfile,
+      id: row.id, name: row.name, avatar: row.avatar, photoUrl: row.photo_url,
+      accountabilityEnabled: row.accountabilityEnabled ?? true,
+      businessName: row.businessName || null,
+      brandColor: row.brandColor || null,
+      logoPath: row.logoPath || null,
+    },
+  }));
+}
+
+function JoinLinkPrompt({ state, setState, isCoach, userId }) {
+  const [code, setCode] = useState(() => joinCodeFromLink());
+  const { coach, notFound } = useCoachCodeLookup(code || "");
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState(null);
+  const forget = () => {
+    try { localStorage.removeItem(JOIN_CODE_KEY); localStorage.removeItem(JOIN_NAME_KEY); } catch { /* storage blocked */ }
+    setCode(null);
+  };
+  const ownLink = !!coach && coach.id === userId;
+  const alreadyHere = !!coach && !isCoach && state.me?.coachId === coach.id;
+  useEffect(() => {
+    if (notFound || ownLink || alreadyHere) forget();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [notFound, ownLink, alreadyHere]);
+  if (!code || !userId || !coach || ownLink || alreadyHere) return null;
+
+  const accept = async () => {
+    setBusy(true); setErr(null);
+    const { error } = await joinCoachByCode(code, userId, coach.id);
+    setBusy(false);
+    if (error) {
+      setErr(/doesn't match/.test(error)
+        ? "That didn't go through. Ask your coach to send the link again."
+        : "Couldn't join right now. Check your connection and try again.");
+      return;
+    }
+    applyJoinedCoach(setState, coach);
+    forget();
+  };
+  const current = !isCoach && state.me?.coachId && state.coachProfile?.id === state.me.coachId ? state.coachProfile?.name : null;
+
+  return (
+    <Modal open onClose={forget} title={isCoach ? "This link is for clients" : "Accept your coach"}>
+      <div className="rounded-xl p-3.5 mb-4" style={{ background: `${C.olive}0F`, border: `1px solid ${C.olive}55` }}>
+        <CoachBrandMark name={coach.businessName || coach.name} logoUrl={coachLogoUrl(coach.logoPath)} color={coach.brandColor} initials={coach.avatar} size={40} />
+      </div>
+      {isCoach ? (
+        <>
+          <p className="text-[15px] mb-4" style={{ color: C.text }}>
+            You're signed in as a coach, so this account can't join {coach.name}'s client list.
+            To be their client, sign out and create a client account with a different email.
+          </p>
+          <Btn className="w-full" onClick={forget}>Got it</Btn>
+        </>
+      ) : (
+        <>
+          <p className="text-[15px] mb-4" style={{ color: C.text }}>
+            <span className="font-semibold">{coach.name}</span> wants to coach you. Accept to share your program
+            and sessions with them and message them in the app.
+            {current ? ` This moves you from ${current} to ${coach.name}.` : ""}
+          </p>
+          {err && (
+            <div className="rounded-lg p-3 mb-3 text-center text-[14px]" style={{ background: `${C.red}14`, border: `1px solid ${C.red}55`, color: C.red }}>{err}</div>
+          )}
+          <Btn className="w-full" disabled={busy} onClick={accept}>{busy ? "Accepting..." : `Accept ${coach.name.split(" ")[0]}`}</Btn>
+          <Btn variant="ghost" className="w-full mt-2" onClick={forget}>Not now</Btn>
+        </>
+      )}
+    </Modal>
+  );
+}
+
 // The coach's invite code, where a coach will actually look for it.
 //
 // It used to live only inside Athletes -> "Add an athlete", so most coaches
@@ -14049,7 +14238,6 @@ function CoachAthletes({ state, setState, nav, myUserId }) {
   const [generateFor, setGenerateFor] = useState(null);
   const [assignError, setAssignError] = useState(null);
   const [assigning, setAssigning] = useState(false);
-  const [copied, setCopied] = useState(false);
 
   // Roster groups — the MPC requirement to keep the pro team, amateurs, youth
   // classes and gen-pop members organised separately rather than in one flat
@@ -14460,33 +14648,7 @@ function CoachAthletes({ state, setState, nav, myUserId }) {
           refresh. Athletes actually join by entering the coach's code during
           their own signup, so the modal now hands over that code. */}
       <Modal open={inviteOpen} onClose={() => setInviteOpen(false)} title="Add a Client">
-        <p className="text-[15px] mb-4" style={{ color: C.sub }}>
-          New clients choose “I have a coach” when they sign up and enter your code.
-          Anyone who already has an account can join from Profile → Join your coach.
-        </p>
-        {inviteCode ? (
-          <>
-            <div className="rounded-xl p-5 text-center mb-4" style={{ background: C.bg, border: `1px solid ${C.orange}55` }}>
-              <div className="text-[11px] uppercase tracking-widest font-semibold mb-2" style={{ color: C.sub }}>Your invite code</div>
-              <div className="font-mono font-bold" style={{ fontSize: 34, letterSpacing: 6, color: C.orange }}>{inviteCode}</div>
-            </div>
-            <Btn
-              className="w-full"
-              icon={copied ? Check : ClipboardList}
-              onClick={async () => {
-                try {
-                  await navigator.clipboard.writeText(inviteCode);
-                  setCopied(true);
-                  setTimeout(() => setCopied(false), 2000);
-                } catch { /* clipboard blocked — the code is on screen to read */ }
-              }}
-            >
-              {copied ? "Copied" : "Copy code"}
-            </Btn>
-          </>
-        ) : (
-          <p className="text-[15px]" style={{ color: C.sub }}>Your invite code is still being set up. Log out and back in to load it.</p>
-        )}
+        <AddClientSheet inviteCode={inviteCode} coachName={state.coachProfile?.name} />
       </Modal>
 
       {/* Manage groups */}
@@ -15425,8 +15587,8 @@ function CoachAthleteDetail({ state, setState, nav, athleteId, myUserId }) {
         <div className="grid grid-cols-3 gap-2.5 mb-5">
           {/* Guarded: an athlete who hasn't recorded these rendered "NaN lb"
               and "NaN'NaN"" in the tiles. */}
-          <StatCard icon={Scale} label="⚖️ Weight" value={athlete.weightKg ? `${kgToLb(athlete.weightKg)}` : "—"} sub={athlete.weightKg ? "lb" : ""} />
-          <StatCard icon={Ruler} label="📏 Height" value={(() => {
+          <StatCard icon={Scale} label="Weight" value={athlete.weightKg ? `${kgToLb(athlete.weightKg)}` : "—"} sub={athlete.weightKg ? "lb" : ""} />
+          <StatCard icon={Ruler} label="Height" value={(() => {
             if (!athlete.heightCm) return "—";
             const { ft, inch } = cmToFtIn(athlete.heightCm);
             return `${ft}'${inch}"`;
@@ -25696,7 +25858,9 @@ function JoinCoachModal({ open, onClose, athleteId, onJoined }) {
     const { error } = await joinCoachByCode(code, athleteId, coach.id);
     setSaving(false);
     if (error) {
-      setSaveError("Couldn't join that roster. Check your connection and try again.");
+      setSaveError(/doesn't match/.test(error)
+        ? "That code didn't go through. Ask your coach to check it, or to text you their join link."
+        : "Couldn't join that roster. Check your connection and try again.");
       return;
     }
     onJoined(coach);
@@ -26901,23 +27065,8 @@ function AthleteProfile({ state, setState, nav }) {
   const coach = state.coachProfile;
   const linked = !!m.coachId;
 
-  const onJoined = (row) => {
-    setState(s => ({
-      ...s,
-      me: { ...s.me, coachId: row.id, hasCoach: true, selfGuided: false },
-      coachProfile: {
-        ...s.coachProfile,
-        id: row.id, name: row.name, avatar: row.avatar, photoUrl: row.photo_url,
-        // Carry this over too. Without it the athlete inherits the initialState
-        // default of `true` until their next login, so someone joining a coach
-        // who has session check-ins switched off gets check-in prompts anyway.
-        accountabilityEnabled: row.accountabilityEnabled ?? true,
-        businessName: row.businessName || null,
-        brandColor: row.brandColor || null,
-        logoPath: row.logoPath || null,
-      },
-    }));
-  };
+  const onJoined = (row) => applyJoinedCoach(setState, row);
+
 
   const leaveCoach = async () => {
     if (!m.id) return;
@@ -27026,9 +27175,9 @@ function AthleteProfile({ state, setState, nav }) {
             "NaN lb". Age is derived from the birthday on every render, so it
             cannot go stale, and a dash says plainly that it is missing. */}
         <div className="grid grid-cols-3 gap-2.5 mb-5">
-          <StatCard icon={Ruler} label="📏 Height" value={m.heightCm ? `${ft}'${inch}"` : "—"} accent={C.amber} />
-          <StatCard icon={Scale} label="⚖️ Weight" value={m.weightKg ? `${kgToLb(m.weightKg)}` : "—"} sub={m.weightKg ? "lb" : ""} accent={C.amber} />
-          <StatCard icon={Calendar} label="🎂 Age" value={ageFromBirthday(m.intake?.birthday) ?? "—"} accent={C.amber} />
+          <StatCard icon={Ruler} label="Height" value={m.heightCm ? `${ft}'${inch}"` : "—"} accent={C.amber} />
+          <StatCard icon={Scale} label="Weight" value={m.weightKg ? `${kgToLb(m.weightKg)}` : "—"} sub={m.weightKg ? "lb" : ""} accent={C.amber} />
+          <StatCard icon={Calendar} label="Age" value={ageFromBirthday(m.intake?.birthday) ?? "—"} accent={C.amber} />
         </div>
 
         {m.injuries?.length > 0 && (
@@ -32544,7 +32693,7 @@ function AppInner() {
           .from("profiles").upsert(profileRow).select().single();
         if (profileError) return errText(profileError);
         savedProfile = inserted;
-        try { localStorage.removeItem(JOIN_CODE_KEY); } catch { /* storage blocked */ }
+        try { localStorage.removeItem(JOIN_CODE_KEY); localStorage.removeItem(JOIN_NAME_KEY); } catch { /* storage blocked */ }
 
         // Link a coached athlete to their coach. The invite code was collected
         // during onboarding, validated for length only, and dropped into the
@@ -32982,6 +33131,7 @@ function AppInner() {
       <WideContext.Provider value={wide}>
         {tourOpen && <FirstRunTour hasCoach={!!state.me?.coachId} role={tourRole} onDone={closeTour} />}
         {authed && !legalAgreed && <TermsGate onAccepted={() => setLegalAgreed(true)} onLogout={nav.logout} birthday={state.me?.intake?.birthday} />}
+        {authed && legalAgreed && <JoinLinkPrompt state={state} setState={setState} isCoach={authed === "coach"} userId={authUserId} />}
         {wide ? (
           <div style={{ fontFamily: font, background: C.bg, minHeight: "100dvh", display: "flex", alignItems: "flex-start" }}>
             <SideNav
