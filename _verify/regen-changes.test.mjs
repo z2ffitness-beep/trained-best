@@ -62,7 +62,7 @@ test("building your own program says you, not your client (3 Nov)", () => {
   const body = src.slice(at, src.indexOf("\n}\n", at));
   assert.ok(/tips=\{forSelf \? BUILD_TIPS_CLIENT : BUILD_TIPS_COACH\}/.test(body), "a solo build still says 'for your client'");
   assert.ok(/intake=\{state\.me\.intake \|\| \{\}\}\s+forSelf/.test(src), "My Workout does not say it is building for the person themselves");
-  assert.equal((src.match(/<AIProgramGenerator\b[^>]*?\bforSelf\b/gs) || []).length, 1, "a coach-for-client build was marked as building for yourself");
+  assert.equal((src.match(/<AIProgramGenerator\b[^>]*?\bforSelf\b/gs) || []).length, 2, "a coach-for-client build was marked as building for yourself (the two are My Workout and the next-program card, both your own)");
   assert.ok(/useSpeechToText\(changes, setChanges\)/.test(body), "the voice option for changes is gone");
 });
 

@@ -105,7 +105,7 @@ test("the dashboard still says which week it is", () => {
   // The card is also not the only place a week appeared. The greeting line
   // carries it, and that is what an athlete sees first.
   const body = bodyOf("function AthleteDashboard(");
-  assert.ok(/Week \{programWeekFor\(myProgram, today\) \|\| 1\} of \{myProgram\.weeks \|\| 6\}/.test(body),
+  assert.ok(/`Week \$\{Math\.min\(programWeekFor\(myProgram, today\) \|\| 1, myProgram\.weeks \|\| 6\)\} of \$\{myProgram\.weeks \|\| 6\}`/.test(body),
     "the week is no longer under the greeting either, so it is now nowhere on landing");
 });
 

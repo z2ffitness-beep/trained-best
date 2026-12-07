@@ -2729,6 +2729,30 @@ function currentProgramWeek(program, todayStr = todayISO()) {
   return Math.min(total, week);
 }
 
+// When a program runs out (audit, 7 Dec). Nothing in the app knew: past the
+// last week the header read "Week 3 of 1", the final week repeated forever,
+// and nobody was told a client had run out of program. Weeks here are the
+// same 7-day blocks from the start date that programWeekFor counts.
+function programEndInfo(program, today = todayISO()) {
+  const start = program?.startedOn || program?.started_on;
+  if (!start) return null;
+  const weeks = Math.max(1, Math.round(Number(program?.weeks) || 0) || 1);
+  const lastDay = addDaysISO(String(start).slice(0, 10), weeks * 7 - 1);
+  const daysLeft = lastDay ? daysBetweenISO(today, lastDay) : null;
+  if (daysLeft == null) return null;
+  return { lastDay, daysLeft, ended: daysLeft < 0, weeks };
+}
+
+function ProgramEndBadge({ program }) {
+  const end = programEndInfo(program);
+  if (!end || end.daysLeft > 7) return null;
+  const label = end.ended ? "Program ended" : end.daysLeft === 0 ? "Ends today" : `Ends in ${end.daysLeft} day${end.daysLeft === 1 ? "" : "s"}`;
+  return (
+    <span className="text-[11px] font-semibold px-1.5 py-0.5 rounded shrink-0"
+      style={{ background: end.ended ? `${C.red}22` : `${C.amber}22`, color: end.ended ? C.red : C.amber }}>{label}</span>
+  );
+}
+
 // The same count with no clamp, and null rather than 1 for a date outside the
 // program. currentProgramWeek() pins everything past the final week to that
 // week, which is right for a prescription and wrong for history: it collapsed
@@ -14572,6 +14596,7 @@ function CoachAthletes({ state, setState, nav, myUserId }) {
                   </span>
                   <span style={{ fontSize: 13, color: prog ? C.text : C.faint, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis" }}>
                     {prog ? `${prog.name}: ${prog.weeks} weeks` : "No program assigned"}
+                    {prog && <> <ProgramEndBadge program={prog} /></>}
                   </span>
                   <span style={{ display: "flex", gap: 3 }}>
                     {week.map((d, i) => (
@@ -14634,6 +14659,7 @@ function CoachAthletes({ state, setState, nav, myUserId }) {
                       title={a.intake?.programBuildFailed?.message || ""}
                       style={{ background: `${C.red}22`, color: C.red }}>Build failed</span>
                   )}
+                  {prog && <ProgramEndBadge program={prog} />}
                   <button onClick={() => setAssignOpen(a.id)} className="text-[12.5px] font-semibold shrink-0" style={{ color: C.orange }}>Assign</button>
                 </div>
               </div>
@@ -19481,7 +19507,9 @@ function AthleteDashboard({ state, setState, nav, isCoach, onSwitchMode }) {
           </h1>
           {myProgram && (
             <div className="mt-1" style={{ fontSize: 15, color: C.sub, lineHeight: 1.35 }}>
-              Week {programWeekFor(myProgram, today) || 1} of {myProgram.weeks || 6}
+              {programEndInfo(myProgram, today)?.ended
+                ? "Program finished"
+                : `Week ${Math.min(programWeekFor(myProgram, today) || 1, myProgram.weeks || 6)} of ${myProgram.weeks || 6}`}
               {todayDay?.name ? ` \u00b7 ${todayDay.name}` : ""}
             </div>
           )}
@@ -19502,6 +19530,7 @@ function AthleteDashboard({ state, setState, nav, isCoach, onSwitchMode }) {
 
 
       {!isCoach && <div className="px-5 pt-3"><SetupPhoneCard userId={state.me.id} /></div>}
+      {!isCoach && myProgram && <div className="px-5 pt-3"><ProgramEndCard program={myProgram} state={state} setState={setState} nav={nav} today={today} /></div>}
 
       <div className="px-5 pt-4" style={wideHome ? { display: "grid", gridTemplateColumns: "1.35fr 1fr", gap: 20, alignItems: "start", paddingLeft: 0, paddingRight: 0 } : undefined}>
         <div style={wideHome ? { minWidth: 0 } : undefined}>
@@ -23541,25 +23570,8 @@ function Workout({ state, setState, nav, dayId, onExit = null, coachFor = null }
           showPhotoGaps={!!state.coachProfile?.id && state.coachProfile.id === state.me?.id}
           onClose={() => setShowGenerator(false)}
           onGenerated={async (result) => {
-            const weeks = result.weeks || 6;
-            const sport = state.me.intake?.["🥊 Sport / Focus"] || "General Fitness";
-            // Pin each day to a weekday. Only the onboarding path did this, so a
-            // program generated from here had weekday: null on every day, which
-            // makes isDayScheduledOn() return false forever — the calendar stayed
-            // completely empty and the days could never be scheduled or cleared.
-            // The null weekdays were persisted too, so it stayed broken on reload.
-            const trainingDays = state.me.trainingDays?.length
-              ? state.me.trainingDays
-              : state.me.intake?.trainingDays || [];
-            result = { ...result, days: attachWeekdays(result.days, trainingDays) };
-
-            const dbId = state.me.id ? await createProgramRow(state.me.id, result.programName, weeks, sport, result.days, result.rationale || null) : null;
-            if (state.me.id && !dbId) {
-              setSaveError("Your program was built but couldn't be saved. Check your connection and generate again.");
-              setShowGenerator(false);
-              return;
-            }
-            setState(s => applyGeneratedProgram(result, s, state.me.intake, dbId));
+            const err = await saveOwnGeneratedProgram(result, state, setState);
+            if (err) setSaveError(err);
             setShowGenerator(false);
           }}
         />
@@ -26180,6 +26192,77 @@ function phoneKind() {
 function isInstalled() {
   if (typeof window === "undefined") return false;
   return window.matchMedia?.("(display-mode: standalone)")?.matches || navigator.standalone === true;
+}
+
+// Someone's own program, built from the generator, saved and made theirs.
+// Returns an error to show, or null. Shared by My Workout (no program yet) and
+// the "build your next program" card when one runs out (7 Dec).
+async function saveOwnGeneratedProgram(result, state, setState) {
+  const weeks = result.weeks || 6;
+  const sport = state.me.intake?.["🥊 Sport / Focus"] || "General Fitness";
+  // Pin each day to a weekday. Only the onboarding path did this, so a
+  // program generated from here had weekday: null on every day, which
+  // makes isDayScheduledOn() return false forever — the calendar stayed
+  // completely empty and the days could never be scheduled or cleared.
+  // The null weekdays were persisted too, so it stayed broken on reload.
+  const trainingDays = state.me.trainingDays?.length
+    ? state.me.trainingDays
+    : state.me.intake?.trainingDays || [];
+  const withDays = { ...result, days: attachWeekdays(result.days, trainingDays) };
+  const dbId = state.me.id ? await createProgramRow(state.me.id, withDays.programName, weeks, sport, withDays.days, withDays.rationale || null) : null;
+  if (state.me.id && !dbId) return "Your program was built but couldn't be saved. Check your connection and generate again.";
+  setState(s => applyGeneratedProgram(withDays, s, state.me.intake, dbId));
+  return null;
+}
+
+// On Home when a program is in its last week or has run out (7 Dec). A client
+// with a coach is pointed at their coach; someone training on their own
+// builds the next one from here, from their answers and what they've logged.
+function ProgramEndCard({ program, state, setState, nav, today }) {
+  const [building, setBuilding] = useState(false);
+  const [err, setErr] = useState(null);
+  const end = programEndInfo(program, today);
+  if (!end || end.daysLeft > 6) return null;
+  const coached = !!state.me?.coachId;
+  const coachFirst = (state.coachProfile?.name || "your coach").split(" ")[0];
+  const endsWord = end.daysLeft === 0 ? "today"
+    : end.daysLeft === 1 ? "tomorrow"
+    : `on ${new Date(end.lastDay + "T12:00:00").toLocaleDateString(undefined, { weekday: "long" })}`;
+  return (
+    <div className="rounded-2xl p-4" style={{ background: `${end.ended ? C.olive : C.amber}12`, border: `1px solid ${end.ended ? C.olive : C.amber}55` }}>
+      <div className="text-[15px] font-bold mb-1" style={{ color: C.text }}>
+        {end.ended ? `You finished ${program.name || "your program"}` : `Your program ends ${endsWord}`}
+      </div>
+      <p className="text-[13.5px] mb-3" style={{ color: C.sub }}>
+        {end.ended
+          ? (coached
+              ? `Nice work. Until ${coachFirst} sends your next one, keep repeating your final week.`
+              : "Nice work. Build your next one: it starts from your answers and what you've logged.")
+          : (coached
+              ? `${coachFirst} will set up what's next. Finish strong.`
+              : "Finish this week strong, then build your next one.")}
+      </p>
+      {err && <div className="text-[12.5px] mb-2" style={{ color: C.red }}>{err}</div>}
+      {coached ? (
+        <Btn variant="secondary" className="w-full" icon={MessageSquare} onClick={() => nav.go("athlete-ai")}>Message {coachFirst}</Btn>
+      ) : (
+        <Btn className="w-full" icon={Sparkles} onClick={() => setBuilding(true)}>Build my next program</Btn>
+      )}
+      {building && (
+        <AIProgramGenerator
+          intake={state.me.intake || {}}
+          forSelf
+          showPhotoGaps={false}
+          onClose={() => setBuilding(false)}
+          onGenerated={async (result) => {
+            const e = await saveOwnGeneratedProgram(result, state, setState);
+            setErr(e);
+            setBuilding(false);
+          }}
+        />
+      )}
+    </div>
+  );
 }
 
 function SetupPhoneCard({ userId, forCoach = false, atSignup = false }) {
