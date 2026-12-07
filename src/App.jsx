@@ -9,7 +9,7 @@ import {
   AlertCircle, Swords, HeartPulse, Ruler, Scale, ChevronsUpDown, Wand2, Loader2, Eye,
   MoreHorizontal, Copy, EyeOff, UserPlus, Bell, MapPin, Video, Inbox, Smartphone, Monitor,
   Moon, Leaf, Heart, Phone, Minus, Printer, MessageCircle,
-  Mic, MicOff, Hourglass, Sprout, Bug,
+  Mic, MicOff, Hourglass, Sprout, Bug, Share, SquarePlus,
 } from "lucide-react";
 // Auto-generated exercise image assets (base64 JPEG thumbnails, 480px wide)
 const EXERCISE_IMAGES = {
@@ -26265,6 +26265,158 @@ function ProgramEndCard({ program, state, setState, nav, today }) {
   );
 }
 
+// Phone setup up front (Isaiah, 7 Dec): "it needs to be one of the first
+// things they're asked", with how to do it. Not in the App Store yet, so on an
+// iPhone the app only sends notifications once it is on the home screen and
+// opened from there. A card on Home was easy to miss and snoozed for days: of
+// four pilot clients, two ever turned notifications on. This is a full screen,
+// on phones, on every open until they're on. "Skip for now" lasts this visit.
+const PHONE_GATE_SKIP_KEY = "tb_phone_gate_skip";
+function inAppBrowser() {
+  if (typeof navigator === "undefined") return false;
+  const ua = navigator.userAgent || "";
+  // Instagram, Facebook, Messenger, Gmail and Google app browsers, and Chrome
+  // on iPhone: none of them can add to the home screen.
+  return /Instagram|FBAN|FBAV|FB_IAB|Messenger|GSA\/|CriOS|FxiOS|EdgiOS|Snapchat|TikTok|Line\//.test(ua);
+}
+
+function PhoneSetupGate({ userId, forCoach = false }) {
+  const { support, status, busy, err, turnOn } = usePhonePush(userId);
+  const [skipped, setSkipped] = useState(() => {
+    try { return sessionStorage.getItem(PHONE_GATE_SKIP_KEY) === "1"; } catch { return false; }
+  });
+  const [justOn, setJustOn] = useState(false);
+  const kind = phoneKind();
+  useEffect(() => {
+    if (status === "on" && justOn) { const t = setTimeout(() => setJustOn(false), 1600); return () => clearTimeout(t); }
+  }, [status, justOn]);
+  if (kind === "other" || !userId) return null;
+  if (status === "checking") return null;
+  if (status === "on" && !justOn) return null;
+  if (skipped) return null;
+  const skip = () => {
+    try { sessionStorage.setItem(PHONE_GATE_SKIP_KEY, "1"); } catch { /* shows again next open */ }
+    setSkipped(true);
+  };
+  const installed = isInstalled();
+  const getList = forCoach
+    ? ["A client messages you", "A client finishes a session", "Who's training today, and who missed"]
+    : ["Your session, on training days", "Messages from your coach", "A nudge if you miss a day"];
+
+  const Step = ({ n, children, art }) => (
+    <div className="flex gap-3 items-start rounded-2xl p-3.5" style={{ background: C.panel, border: `1px solid ${C.border}` }}>
+      <span className="shrink-0 w-7 h-7 rounded-full text-[14px] font-bold flex items-center justify-center" style={{ background: C.blue, color: "#fff" }}>{n}</span>
+      <div className="flex-1 min-w-0 text-[15px] leading-snug" style={{ color: C.text }}>{children}</div>
+      {art ? <div className="shrink-0">{art}</div> : null}
+    </div>
+  );
+  const IconTile = ({ icon: I }) => (
+    <div className="w-10 h-10 rounded-xl flex items-center justify-center" style={{ background: C.bg, border: `1px solid ${C.border}` }}>
+      <I size={20} style={{ color: C.blue }} />
+    </div>
+  );
+
+  let heading, body, showArrow = false;
+  if (status === "on") {
+    heading = "You're set";
+    body = <p className="text-[16px] text-center" style={{ color: C.sub }}>Notifications are on for this phone.</p>;
+  } else if (kind === "ios" && !installed && inAppBrowser()) {
+    heading = "Open this in Safari first";
+    body = (
+      <div className="flex flex-col gap-2.5">
+        <Step n={1}>Tap <b>•••</b> or the <b>compass</b> icon on this screen and choose <b>Open in Safari</b>.</Step>
+        <Step n={2}>Log in there. This screen comes back with the next step.</Step>
+        <p className="text-[13px] mt-1" style={{ color: C.sub }}>Your iPhone only lets Safari put the app on your home screen.</p>
+      </div>
+    );
+  } else if (kind === "ios" && !installed) {
+    heading = "Put Trained.best on your home screen";
+    showArrow = true;
+    body = (
+      <div className="flex flex-col gap-2.5">
+        <p className="text-[15px] mb-1" style={{ color: C.sub }}>
+          Your iPhone only sends the app's notifications once it's on your home screen. It takes 20 seconds.
+        </p>
+        <Step n={1} art={<IconTile icon={Share} />}>Tap the <b>Share</b> button at the bottom of Safari. On newer iPhones, tap <b>•••</b> first, then <b>Share</b>.</Step>
+        <Step n={2} art={<IconTile icon={SquarePlus} />}>Scroll down, tap <b>Add to Home Screen</b>, then <b>Add</b>.</Step>
+        <Step n={3} art={<img src="/icon-192.png" alt="" className="w-10 h-10 rounded-xl" onError={e => { e.currentTarget.style.display = "none"; }} />}>
+          Close Safari. Open <b>Trained.best</b> from your home screen and log in once more. It will ask to turn notifications on.
+        </Step>
+      </div>
+    );
+  } else if (status === "blocked") {
+    heading = "Notifications are switched off";
+    body = (
+      <div className="flex flex-col gap-2.5">
+        {kind === "ios" ? (<>
+          <Step n={1}>Open your iPhone's <b>Settings</b>, then <b>Notifications</b>.</Step>
+          <Step n={2}>Find <b>Trained.best</b> and turn on <b>Allow Notifications</b>.</Step>
+          <Step n={3}>Come back here and tap <b>Check again</b>.</Step>
+        </>) : (<>
+          <Step n={1}>Open your phone's <b>Settings</b>, then <b>Apps</b>.</Step>
+          <Step n={2}>Find <b>Trained.best</b> (or <b>Chrome</b>), tap <b>Notifications</b>, and turn them on.</Step>
+          <Step n={3}>Come back here and tap <b>Check again</b>.</Step>
+        </>)}
+        <Btn className="w-full mt-2" icon={RefreshCw} onClick={async () => { await turnOn(); setJustOn(true); }} disabled={busy}>{busy ? "Checking…" : "Check again"}</Btn>
+        {err && <div className="text-[13px] text-center" style={{ color: C.red }}>{err}</div>}
+      </div>
+    );
+  } else if (support !== "ok") {
+    heading = "This phone needs an update";
+    body = (
+      <p className="text-[15px]" style={{ color: C.sub }}>
+        {kind === "ios"
+          ? <>Notifications need iOS 16.4 or newer. Update in <b>Settings</b>, <b>General</b>, <b>Software Update</b>, then open the app again.</>
+          : <>This browser can't send notifications. Open trained-best.vercel.app in <b>Chrome</b> and log in there.</>}
+      </p>
+    );
+  } else {
+    heading = "Turn on notifications";
+    body = (
+      <div className="flex flex-col gap-3">
+        <p className="text-[15px]" style={{ color: C.sub }}>So you hear about:</p>
+        <div className="rounded-2xl p-4 flex flex-col gap-2.5" style={{ background: C.panel, border: `1px solid ${C.border}` }}>
+          {getList.map(t => (
+            <div key={t} className="flex items-center gap-2.5 text-[15px]" style={{ color: C.text }}>
+              <CheckCircle2 size={18} style={{ color: C.olive }} className="shrink-0" />{t}
+            </div>
+          ))}
+        </div>
+        <p className="text-[13px]" style={{ color: C.sub }}>Your phone will ask next. Tap <b>Allow</b>.</p>
+        <Btn className="w-full" icon={Bell} onClick={async () => { await turnOn(); setJustOn(true); }} disabled={busy}>{busy ? "Turning on…" : "Turn on notifications"}</Btn>
+        {err && <div className="text-[13px] text-center" style={{ color: C.red }}>{err}</div>}
+      </div>
+    );
+  }
+
+  return (
+    <div role="dialog" aria-modal="true" aria-label={heading}
+      className="fixed inset-0 z-[60] overflow-y-auto"
+      style={{ background: C.bg, paddingTop: "max(env(safe-area-inset-top), 20px)", paddingBottom: "max(env(safe-area-inset-bottom), 20px)" }}>
+      <div className="max-w-md mx-auto px-5 pt-6 pb-28 flex flex-col relative">
+        {status !== "on" && (
+          <button type="button" onClick={skip} className="absolute right-3 top-3 text-[13px] font-semibold py-2 px-3" style={{ color: C.faint }}>
+            Skip for now
+          </button>
+        )}
+        <div className="w-14 h-14 rounded-2xl flex items-center justify-center mb-4" style={{ background: `${status === "on" ? C.olive : C.blue}1f` }}>
+          {status === "on" ? <Check size={28} strokeWidth={3} style={{ color: C.olive }} /> : <Smartphone size={28} style={{ color: C.blue }} />}
+        </div>
+        <div className="text-[12px] uppercase tracking-[.16em] font-semibold mb-1" style={{ color: C.blue }}>Set up your phone</div>
+        <h2 className="text-[24px] font-bold mb-4" style={{ fontFamily: DISPLAY, color: C.text, lineHeight: 1.2 }}>{heading}</h2>
+        {body}
+      </div>
+      {showArrow && (
+        <div className="fixed left-1/2 -translate-x-1/2 flex flex-col items-center pointer-events-none"
+          style={{ bottom: "max(env(safe-area-inset-bottom), 8px)" }}>
+          <span className="text-[12px] font-bold mb-1 px-2 py-0.5 rounded-full" style={{ background: C.blue, color: "#fff" }}>Share is down here</span>
+          <ChevronDown size={30} className="tb-bounce" style={{ color: C.blue }} />
+        </div>
+      )}
+    </div>
+  );
+}
+
 function SetupPhoneCard({ userId, forCoach = false, atSignup = false }) {
   const { support, status, busy, err, turnOn } = usePhonePush(userId);
   const [snoozed, setSnoozed] = useState(() => {
@@ -33215,6 +33367,9 @@ function AppInner() {
         {tourOpen && <FirstRunTour hasCoach={!!state.me?.coachId} role={tourRole} onDone={closeTour} />}
         {authed && !legalAgreed && <TermsGate onAccepted={() => setLegalAgreed(true)} onLogout={nav.logout} birthday={state.me?.intake?.birthday} />}
         {authed && legalAgreed && <JoinLinkPrompt state={state} setState={setState} isCoach={authed === "coach"} userId={authUserId} />}
+        {authed && legalAgreed && !joinCodeFromLink() && view !== "athlete-workout" && view !== "coach-session" && (
+          <PhoneSetupGate userId={authUserId} forCoach={authed === "coach"} />
+        )}
         {wide ? (
           <div style={{ fontFamily: font, background: C.bg, minHeight: "100dvh", display: "flex", alignItems: "flex-start" }}>
             <SideNav
