@@ -51,8 +51,10 @@ test("once the pulled one is logged, today goes back to its own session", () => 
 });
 
 test("the calendar shows a moved session on the day it will happen", () => {
-  assert.match(src, /const arriving = calMoves\.find\(m => m\?\.toDate === ds && m\?\.kind !== "skip"\);/);
-  assert.match(src, /days\.find\(d => isDayScheduledOn\(d, ds\) && !moveFor\(calMoves, d\.name, ds\)\)/);
+  // Since 8 Dec the calendar reads each date through calendarSessionOn,
+  // checked case by case in calendar-scroll.test.mjs.
+  assert.match(src, /const arriving = \(moves \|\| \[\]\)\.find\(m => m\?\.toDate === ds && m\?\.kind !== "skip"\);/);
+  assert.match(src, /const sessionOn = \(ds\) => calendarSessionOn\(myProgram, calMoves, ds\);/);
 });
 
 for (const [name, fn] of tests) {

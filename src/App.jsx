@@ -29169,20 +29169,69 @@ function programDayNumber(program, dayId) {
   return i >= 0 ? i + 1 : null;
 }
 
+// What one calendar date holds (8 Dec): the session there (by the program,
+// moved there from another date, or added for that date only), or a session
+// deleted from that date, or null.
+function calendarSessionOn(program, moves, ds) {
+  const days = program?.days || [];
+  const arriving = (moves || []).find(m => m?.toDate === ds && m?.kind !== "skip");
+  if (arriving) {
+    const d = days.find(x => x.name === arriving.programDay);
+    if (d) return { day: d, move: arriving.fromDate === ds ? null : arriving, added: arriving.fromDate === ds, skipped: false };
+  }
+  for (const d of days) {
+    if (!isDayScheduledOn(d, ds)) continue;
+    const mv = moveFor(moves, d.name, ds);
+    if (!mv) return { day: d, move: null, added: false, skipped: false };
+    if (mv.kind === "skip" || !mv.toDate) return { day: d, move: null, added: false, skipped: true };
+  }
+  return null;
+}
+
 function CalendarViewPage({ state, setState, nav }) {
   // Program board first, the month calendar one tap away (Isaiah, 26 Oct).
   const [weekView, setWeekView] = useState("program");
   const wideCal = useIsWide();
-  const [cursor, setCursor] = useState(() => { const d = new Date(); d.setDate(1); return d; });
   const [openDate, setOpenDate] = useState(null);
   const [detailExercise, setDetailExercise] = useState(null);
+  // One continuous scroll of months (Isaiah, 8 Dec: "scroll down ... to
+  // infinity" instead of arrows). Starts a month back, loads six more each
+  // time the bottom comes near, and earlier months on request.
+  const [months, setMonths] = useState(() => {
+    const now = new Date();
+    return Array.from({ length: 8 }, (_, i) => new Date(now.getFullYear(), now.getMonth() - 1 + i, 1));
+  });
+  const moreRef = useRef(null);
+  const thisMonthRef = useRef(null);
+  useEffect(() => {
+    if (weekView !== "calendar") return undefined;
+    const t = setTimeout(() => thisMonthRef.current?.scrollIntoView({ block: "start" }), 0);
+    return () => clearTimeout(t);
+  }, [weekView]);
+  useEffect(() => {
+    const el = moreRef.current;
+    if (weekView !== "calendar" || !el || typeof IntersectionObserver === "undefined") return undefined;
+    const io = new IntersectionObserver((entries) => {
+      if (!entries.some(e => e.isIntersecting)) return;
+      setMonths(ms => {
+        const last = ms[ms.length - 1];
+        return [...ms, ...Array.from({ length: 6 }, (_, i) => new Date(last.getFullYear(), last.getMonth() + 1 + i, 1))];
+      });
+    }, { rootMargin: "800px 0px" });
+    io.observe(el);
+    return () => io.disconnect();
+  }, [weekView, months.length]);
+  const showEarlier = () => setMonths(ms => {
+    const first = ms[0];
+    return [...Array.from({ length: 3 }, (_, i) => new Date(first.getFullYear(), first.getMonth() - 3 + i, 1)), ...ms];
+  });
 
-  const year = cursor.getFullYear();
-  const month = cursor.getMonth();
-  const monthLabel = cursor.toLocaleDateString("en-US", { month: "long", year: "numeric" });
+  // Pick many days and delete or bring back their sessions in one go.
+  const [selecting, setSelecting] = useState(false);
+  const [picked, setPicked] = useState(() => new Set());
+  const togglePick = (ds) => setPicked(prev => { const n = new Set(prev); if (n.has(ds)) n.delete(ds); else n.add(ds); return n; });
+  const stopSelecting = () => { setSelecting(false); setPicked(new Set()); };
 
-  const firstWeekday = new Date(year, month, 1).getDay();
-  const daysInMonth = new Date(year, month + 1, 0).getDate();
   const todayStr = todayISO();
 
   const myProgram = state.me.customProgram || state.programs.find(p => p.id === state.me.program);
@@ -29196,28 +29245,59 @@ function CalendarViewPage({ state, setState, nav }) {
     return map;
   }, [state.workoutLogs]);
 
-  const dateStrFor = (day) => `${year}-${String(month + 1).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
+  const isoFor = (y, m, day) => `${y}-${String(m + 1).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
   // Program days recur weekly by their assigned weekday (optionally bounded to
   // a start date + N weeks) — not tied to a single calendar week.
   // Moves count here too (28 Oct): a session pulled to today, or moved, shows
   // on the day it will actually happen, and not on the day it left.
   const calMoves = state.sessionMoves || [];
-  const scheduledDayFor = (ds) => {
-    const days = myProgram?.days || [];
-    const arriving = calMoves.find(m => m?.toDate === ds && m?.kind !== "skip");
-    const moved = arriving ? days.find(d => d.name === arriving.programDay) : null;
-    if (moved) return moved;
-    return days.find(d => isDayScheduledOn(d, ds) && !moveFor(calMoves, d.name, ds));
+  // What a date holds: a session (scheduled, moved here, or added for that
+  // date only), a session deleted from that date, or nothing.
+  const sessionOn = (ds) => calendarSessionOn(myProgram, calMoves, ds);
+  const scheduledDayFor = (ds) => { const x = sessionOn(ds); return x && !x.skipped ? x.day : null; };
+  const deleteDate = (ds) => {
+    const x = sessionOn(ds);
+    if (!x || x.skipped) return;
+    if (x.added) { clearSessionMove(setState, state.me.id, x.day.name, ds); return; }
+    // Moved here from another day: it stays off that day and off this one.
+    const fromDate = x.move ? x.move.fromDate : ds;
+    saveSessionMove(setState, state.me.id, { programDay: x.day.name, fromDate, toDate: null, kind: "skip" });
   };
+  const restoreDate = (ds) => {
+    const x = sessionOn(ds);
+    if (x?.skipped) clearSessionMove(setState, state.me.id, x.day.name, ds);
+  };
+  // A session from the program on one date only. Stored like a move from
+  // that date to itself, which every list of the week already understands.
+  const addOnDate = (dayId, ds) => {
+    const d = (myProgram?.days || []).find(x => x.id === dayId);
+    if (!d) return;
+    saveSessionMove(setState, state.me.id, { programDay: d.name, fromDate: ds, toDate: ds, kind: "move" });
+  };
+  const canEditProgram = !state.me.coachId;
+  const newSessionOn = (ds) => {
+    const weekday = WEEKDAY_ORDER[(new Date(ds + "T00:00:00").getDay() + 6) % 7];
+    const id = "d" + Date.now();
+    persistMyProgramDays(state, setState, prog => ({
+      ...prog,
+      days: [...(prog.days || []), { id, name: `Day ${(prog.days || []).length + 1}`, weekday, exercises: [], skipRanges: [] }],
+    }));
+    setOpenDate(null);
+    nav.go("athlete-program-edit", id);
+  };
+  const deleteWorkoutDay = (dayId) => {
+    persistMyProgramDays(state, setState, prog => ({ ...prog, days: (prog.days || []).filter(d => d.id !== dayId) }));
+    setOpenDate(null);
+  };
+  const pickedList = [...picked];
+  const pickedToDelete = pickedList.filter(ds => { const x = sessionOn(ds); return x && !x.skipped; });
+  const pickedToRestore = pickedList.filter(ds => sessionOn(ds)?.skipped);
   const doToday = (day, ds) => {
     saveSessionMove(setState, state.me.id, { programDay: day.name, fromDate: ds, toDate: todayISO(), kind: "pull" });
     setOpenDate(null);
     nav.go("athlete-program");
   };
 
-  const cells = [];
-  for (let i = 0; i < firstWeekday; i++) cells.push(null);
-  for (let d = 1; d <= daysInMonth; d++) cells.push(d);
 
   const setDayWeekday = (dayId, weekday) => {
     persistMyProgramDays(state, setState, prog => ({ ...prog, days: reassignWeekday(prog.days, dayId, weekday) }));
@@ -29267,70 +29347,151 @@ function CalendarViewPage({ state, setState, nav }) {
         {/* No workout can be started from here (Isaiah, 24 Oct): the only ways
             in are My Workout on the Program tab and the top of Home. This
             page is for seeing the month and moving sessions. */}
-        <div className={`rounded-xl ${wideCal ? "p-4" : "px-2 py-3"} mb-5`} style={card({ borderRadius: 16 })}>
-          <div className="flex items-center justify-between mb-4 px-2">
-            <button onClick={() => setCursor(c => { const d = new Date(c); d.setMonth(d.getMonth() - 1); return d; })}><ChevronLeft size={18} style={{ color: C.sub }} /></button>
-            <div className="font-semibold" style={{ fontFamily: DISPLAY, color: C.text }}>{monthLabel.toUpperCase()}</div>
-            <button onClick={() => setCursor(c => { const d = new Date(c); d.setMonth(d.getMonth() + 1); return d; })}><ChevronRight size={18} style={{ color: C.sub }} /></button>
-          </div>
-          <div className="grid grid-cols-7 gap-1">
-            {["S", "M", "T", "W", "T", "F", "S"].map((d, i) => <div key={i} className="text-center text-[11px]" style={{ color: C.faint }}>{d}</div>)}
-            {cells.map((d, i) => {
-              if (d === null) return <div key={`empty${i}`} />;
-              const ds = dateStrFor(d);
-              const hasLog = !!logsByDate[ds];
-              const planned = !!scheduledDayFor(ds);
-              const isToday = ds === todayStr;
-              const isPicked = ds === openDate;
-              // Each square names its session (Isaiah, 26 Oct), in that
-              // session's own colour, so the month reads at a glance. Done is
-              // a green tick, today is a ring, the tapped day is filled.
-              const sched = scheduledDayFor(ds);
-              const tint = sched ? programDayColor(myProgram, sched.id) : C.blue;
-              const dayNo = sched ? programDayNumber(myProgram, sched.id) : null;
-              const dayTag = dayNo ? `Day ${dayNo}` : sched ? calendarSessionShort(sched.name) : "";
-              const restLabel = sched ? calendarSessionLabel(sched.name) : "";
-              const showRest = wideCal && restLabel && !/^day\s*\d+$/i.test(restLabel);
-              return (
-                <button key={ds} onClick={() => setOpenDate(ds)}
-                  aria-label={`${ds}${sched ? `, ${sched.name}` : ""}${hasLog ? ", done" : ""}`}
-                  className="rounded-lg flex flex-col items-stretch text-left tabular-nums relative overflow-hidden"
-                  style={{
-                    minHeight: wideCal ? 92 : 58, padding: wideCal ? "6px 7px" : "4px 2px",
-                    background: isPicked ? `${C.blue}26` : hasLog ? `${C.olive}14` : "transparent",
-                    color: C.text,
-                    border: isToday ? `2px solid ${C.blue}` : isPicked ? `2px solid ${C.blue}88` : `1px solid ${C.border}66`,
-                  }}>
-                  <span className="flex items-center justify-between gap-1" style={{ fontSize: wideCal ? 13 : 12, fontWeight: isToday ? 800 : 600, color: isToday ? C.blue : C.text }}>
-                    {d}
-                    {hasLog && <Check size={wideCal ? 12 : 10} strokeWidth={3.5} style={{ color: C.olive }} />}
-                  </span>
-                  {sched && (
-                    <span className="mt-1 rounded font-semibold leading-tight"
+        <div className="flex items-center justify-between gap-2 mb-3">
+          <button type="button" onClick={showEarlier} className="text-[13px] font-semibold flex items-center gap-1" style={{ color: C.blue }}>
+            <ChevronUp size={15} /> Earlier months
+          </button>
+          <button type="button" onClick={() => (selecting ? stopSelecting() : setSelecting(true))}
+            className="text-[13px] font-semibold rounded-full px-3.5 py-1.5"
+            style={{ background: selecting ? C.blue : `${C.blue}1f`, color: selecting ? "#fff" : C.blue }}>
+            {selecting ? "Done" : "Select days"}
+          </button>
+        </div>
+        {selecting && (
+          <p className="text-[12.5px] mb-3" style={{ color: C.sub }}>
+            Tap the days to change, or Select month. Then delete their sessions or bring deleted ones back.
+          </p>
+        )}
+
+        {months.map(first => {
+          const y = first.getFullYear();
+          const m = first.getMonth();
+          const lead = new Date(y, m, 1).getDay();
+          const count = new Date(y, m + 1, 0).getDate();
+          const cells = [...Array(lead).fill(null), ...Array.from({ length: count }, (_, i) => i + 1)];
+          const isThisMonth = isoFor(y, m, 1).slice(0, 7) === todayStr.slice(0, 7);
+          const monthDates = Array.from({ length: count }, (_, i) => isoFor(y, m, i + 1)).filter(ds => sessionOn(ds));
+          return (
+            <div key={`${y}-${m}`} ref={isThisMonth ? thisMonthRef : null}
+              className={`rounded-xl ${wideCal ? "p-4" : "px-2 py-3"} mb-4`} style={{ ...card({ borderRadius: 16 }), scrollMarginTop: 72 }}>
+              <div className="flex items-center justify-between mb-3 px-2">
+                <div className="font-semibold" style={{ fontFamily: DISPLAY, color: C.text }}>
+                  {first.toLocaleDateString("en-US", { month: "long", year: "numeric" }).toUpperCase()}
+                </div>
+                {selecting && monthDates.length > 0 && (
+                  <button type="button" className="text-[12.5px] font-semibold" style={{ color: C.blue }}
+                    onClick={() => setPicked(prev => {
+                      const n = new Set(prev);
+                      const all = monthDates.every(ds => n.has(ds));
+                      monthDates.forEach(ds => (all ? n.delete(ds) : n.add(ds)));
+                      return n;
+                    })}>
+                    {monthDates.every(ds => picked.has(ds)) ? "Unselect month" : "Select month"}
+                  </button>
+                )}
+              </div>
+              <div className="grid grid-cols-7 gap-1">
+                {["S", "M", "T", "W", "T", "F", "S"].map((d, i) => <div key={i} className="text-center text-[11px]" style={{ color: C.faint }}>{d}</div>)}
+                {cells.map((d, i) => {
+                  if (d === null) return <div key={`empty${i}`} />;
+                  const ds = isoFor(y, m, d);
+                  const hasLog = !!logsByDate[ds];
+                  const on = sessionOn(ds);
+                  const sched = on?.day || null;
+                  const gone = !!on?.skipped;
+                  const isToday = ds === todayStr;
+                  const isPicked = selecting ? picked.has(ds) : ds === openDate;
+                  // Each square names its session (Isaiah, 26 Oct), in that
+                  // session's own colour, so the month reads at a glance. Done is
+                  // a green tick, today is a ring, the tapped day is filled. A
+                  // session deleted from a date stays, crossed out, so it can be
+                  // brought back.
+                  const tint = sched ? (gone ? C.faint : programDayColor(myProgram, sched.id)) : C.blue;
+                  const dayNo = sched ? programDayNumber(myProgram, sched.id) : null;
+                  const dayTag = dayNo ? `Day ${dayNo}` : sched ? calendarSessionShort(sched.name) : "";
+                  const restLabel = sched ? calendarSessionLabel(sched.name) : "";
+                  const showRest = wideCal && restLabel && !/^day\s*\d+$/i.test(restLabel);
+                  return (
+                    <button key={ds} onClick={() => (selecting ? togglePick(ds) : setOpenDate(ds))}
+                      aria-label={`${ds}${sched ? `, ${sched.name}` : ""}${gone ? ", deleted" : ""}${hasLog ? ", done" : ""}`}
+                      aria-pressed={selecting ? picked.has(ds) : undefined}
+                      className="rounded-lg flex flex-col items-stretch text-left tabular-nums relative overflow-hidden"
                       style={{
-                        fontSize: wideCal ? 11 : (dayTag.length > 6 ? 7.5 : dayTag.length > 5 ? 8 : 9), color: tint, background: `${tint}1f`, borderLeft: `2px solid ${tint}`,
-                        padding: wideCal ? "2px 4px" : "2px 1px 2px 2px", letterSpacing: wideCal ? 0 : "-0.02em",
-                        ...(wideCal
-                          ? { display: "-webkit-box", WebkitLineClamp: 3, WebkitBoxOrient: "vertical", overflow: "hidden" }
-                          : { whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }),
+                        minHeight: wideCal ? 92 : 58, padding: wideCal ? "6px 7px" : "4px 2px",
+                        background: isPicked ? `${C.blue}26` : hasLog ? `${C.olive}14` : "transparent",
+                        color: C.text,
+                        border: isToday ? `2px solid ${C.blue}` : isPicked ? `2px solid ${C.blue}88` : `1px solid ${C.border}66`,
                       }}>
-                      {showRest ? <><b>{dayTag}</b> {restLabel}</> : dayTag}
-                    </span>
-                  )}
-                </button>
-              );
-            })}
+                      <span className="flex items-center justify-between gap-1" style={{ fontSize: wideCal ? 13 : 12, fontWeight: isToday ? 800 : 600, color: isToday ? C.blue : C.text }}>
+                        {d}
+                        {selecting && picked.has(ds)
+                          ? <CheckCircle2 size={wideCal ? 13 : 11} style={{ color: C.blue }} />
+                          : hasLog && <Check size={wideCal ? 12 : 10} strokeWidth={3.5} style={{ color: C.olive }} />}
+                      </span>
+                      {sched && (
+                        <span className="mt-1 rounded font-semibold leading-tight"
+                          style={{
+                            fontSize: wideCal ? 11 : (dayTag.length > 6 ? 7.5 : dayTag.length > 5 ? 8 : 9), color: tint, background: `${tint}1f`, borderLeft: `2px solid ${tint}`,
+                            padding: wideCal ? "2px 4px" : "2px 1px 2px 2px", letterSpacing: wideCal ? 0 : "-0.02em",
+                            textDecoration: gone ? "line-through" : "none", opacity: gone ? 0.7 : 1,
+                            ...(wideCal
+                              ? { display: "-webkit-box", WebkitLineClamp: 3, WebkitBoxOrient: "vertical", overflow: "hidden" }
+                              : { whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }),
+                          }}>
+                          {showRest ? <><b>{dayTag}</b> {restLabel}</> : dayTag}
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          );
+        })}
+        <div ref={moreRef} className="text-center text-[12px] py-4" style={{ color: C.faint }}>Loading more months…</div>
+
+        {!selecting && (
+          <p className="text-[12.5px] text-center mb-5" style={{ color: C.sub }}>
+            Tap a day to see, edit, move or delete its session, or to add one.
+          </p>
+        )}
+      </div>
+
+      {selecting && (
+        <div className="fixed left-0 right-0 z-30 px-4"
+          style={{ bottom: "calc(76px + env(safe-area-inset-bottom))" }}>
+          <div className="max-w-xl mx-auto rounded-2xl p-3 flex items-center gap-2"
+            style={{ background: C.panel, border: `1px solid ${C.border}`, boxShadow: "0 10px 30px rgba(0,0,0,.35)" }}>
+            <span className="text-[13px] font-semibold flex-1 min-w-0" style={{ color: C.text }}>
+              {picked.size ? `${picked.size} day${picked.size === 1 ? "" : "s"}` : "Tap days to pick them"}
+            </span>
+            {pickedToRestore.length > 0 && (
+              <Btn size="sm" variant="secondary" onClick={() => { pickedToRestore.forEach(restoreDate); stopSelecting(); }}>
+                Bring back {pickedToRestore.length}
+              </Btn>
+            )}
+            <Btn size="sm" variant="danger" icon={Trash2} disabled={!pickedToDelete.length}
+              onClick={() => { pickedToDelete.forEach(deleteDate); stopSelecting(); }}>
+              Delete {pickedToDelete.length || ""}
+            </Btn>
           </div>
         </div>
-
-        <p className="text-[12.5px] text-center mb-5" style={{ color: C.sub }}>
-          Tap a day to see the whole session or move it to another day.
-        </p>
-      </div>
+      )}
 
       <DayDetailModal
         open={!!openDate} onClose={() => setOpenDate(null)} date={openDate}
         day={openDate ? scheduledDayFor(openDate) : null}
+        deletedDay={openDate && sessionOn(openDate)?.skipped ? sessionOn(openDate).day : null}
+        addedOnDate={!!(openDate && sessionOn(openDate)?.added)}
+        hasProgram={!!myProgram}
+        canEditProgram={canEditProgram}
+        onDeleteDate={() => { deleteDate(openDate); setOpenDate(null); }}
+        onRestoreDate={() => restoreDate(openDate)}
+        onAddOnDate={(dayId) => { addOnDate(dayId, openDate); }}
+        onNewSession={() => newSessionOn(openDate)}
+        onEditSession={(dayId) => { setOpenDate(null); nav.go("athlete-program-edit", dayId); }}
+        onDeleteWorkoutDay={deleteWorkoutDay}
+        onStartProgram={() => { setOpenDate(null); nav.go("athlete-workout"); }}
         allDays={myProgram?.days || []}
         logs={openDate ? (logsByDate[openDate] || []) : []}
         exById={id => state.exercises.find(e => e.id === id)}
@@ -29349,9 +29510,13 @@ function CalendarViewPage({ state, setState, nav }) {
 }
 
 
-function DayDetailModal({ open, onClose, date, day, allDays, logs, exById, onExerciseClick, onSetWeekday, onAddSkip, onRemoveSkip, colorOf, onDoToday = null }) {
+function DayDetailModal({ open, onClose, date, day, allDays, logs, exById, onExerciseClick, onSetWeekday, onAddSkip, onRemoveSkip, colorOf, onDoToday = null,
+  deletedDay = null, addedOnDate = false, hasProgram = true, canEditProgram = false,
+  onDeleteDate = null, onRestoreDate = null, onAddOnDate = null, onNewSession = null, onEditSession = null, onDeleteWorkoutDay = null, onStartProgram = null }) {
   const [clearStart, setClearStart] = useState("");
   const [clearEnd, setClearEnd] = useState("");
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  useEffect(() => { setConfirmDelete(false); }, [date, day?.id]);
 
   useEffect(() => {
     if (!date) return;
@@ -29386,9 +29551,24 @@ function DayDetailModal({ open, onClose, date, day, allDays, logs, exById, onExe
             <div className="mt-1.5">
               <SessionModeTag mode={sessionModeFor(day, date)} overridden={sessionModeIsOverridden(day, date)} />
             </div>
+            {addedOnDate && (
+              <div className="text-[12px] mt-1.5 font-semibold" style={{ color: C.blue }}>Added for this date only</div>
+            )}
             {/* Busy that day? Do it today instead (Isaiah, 28 Oct). */}
             {onDoToday && (
               <Btn size="sm" className="mt-3" icon={Play} onClick={onDoToday}>Do it today instead</Btn>
+            )}
+          </div>
+
+          {/* Everything for this session from the calendar (Isaiah, 8 Dec). */}
+          <div className="flex gap-2 mb-5">
+            {canEditProgram && onEditSession && (
+              <Btn size="sm" variant="secondary" className="flex-1" icon={Edit3} onClick={() => onEditSession(day.id)}>Edit session</Btn>
+            )}
+            {onDeleteDate && (
+              <Btn size="sm" variant="danger" className="flex-1" icon={Trash2} onClick={onDeleteDate}>
+                {addedOnDate ? "Remove from this date" : "Delete this date"}
+              </Btn>
             )}
           </div>
 
@@ -29481,13 +29661,66 @@ function DayDetailModal({ open, onClose, date, day, allDays, logs, exById, onExe
           </Btn>
 
           <button onClick={() => { onSetWeekday(day.id, null); onClose(); }} className="w-full text-center text-[12.5px] font-semibold py-2" style={{ color: C.red }}>
-            Remove this session for good
+            Stop repeating it every week
           </button>
+          {canEditProgram && onDeleteWorkoutDay && (
+            confirmDelete ? (
+              <div className="rounded-xl p-3 mt-2" style={{ background: `${C.red}14`, border: `1px solid ${C.red}55` }}>
+                <p className="text-[13px] mb-2" style={{ color: C.text }}>
+                  Delete <b>{day.name}</b> and all its exercises from your program? Logged sessions stay in your history.
+                </p>
+                <div className="flex gap-2">
+                  <Btn size="sm" variant="secondary" className="flex-1" onClick={() => setConfirmDelete(false)}>Keep it</Btn>
+                  <Btn size="sm" variant="danger" className="flex-1" onClick={() => onDeleteWorkoutDay(day.id)}>Delete workout day</Btn>
+                </div>
+              </div>
+            ) : (
+              <button onClick={() => setConfirmDelete(true)} className="w-full text-center text-[12.5px] font-semibold py-2" style={{ color: C.red }}>
+                Delete this workout day from the program
+              </button>
+            )
+          )}
         </div>
       ) : (
         <div>
+          {deletedDay && (
+            <div className="rounded-xl p-3.5 mb-4 flex items-center gap-3" style={{ background: `${C.red}10`, border: `1px solid ${C.red}44` }}>
+              <div className="flex-1 min-w-0 text-[13.5px]" style={{ color: C.text }}>
+                <b>{deletedDay.name}</b> was deleted from this date.
+              </div>
+              {onRestoreDate && <Btn size="sm" variant="secondary" icon={RotateCcw} onClick={onRestoreDate}>Bring it back</Btn>}
+            </div>
+          )}
+          {!hasProgram && onStartProgram && (
+            <div className="rounded-xl p-4 mb-4" style={{ background: `${C.blue}12`, border: `1px solid ${C.blue}55` }}>
+              <div className="text-[15px] font-bold mb-1" style={{ color: C.text }}>No program yet</div>
+              <p className="text-[13px] mb-3" style={{ color: C.sub }}>Build one and its sessions fill in this calendar.</p>
+              <Btn className="w-full" icon={Sparkles} onClick={onStartProgram}>Start a program</Btn>
+            </div>
+          )}
+          {hasProgram && !deletedDay && onAddOnDate && allDays.length > 0 && (
+            <>
+              <ChalkDivider label="Add a Session on This Date" />
+              <div className="space-y-2 mb-4">
+                {allDays.map(d => (
+                  <button key={d.id} onClick={() => onAddOnDate(d.id)} className="w-full text-left rounded-lg p-3.5 flex items-center gap-3"
+                    style={{ background: C.panel, border: `1px solid ${C.border}` }}>
+                    <span className="w-2 h-8 rounded-full shrink-0" style={{ background: colorOf ? colorOf(d.id) : C.blue }} />
+                    <div className="flex-1 min-w-0">
+                      <div className="text-[15px] font-medium truncate" style={{ color: C.text }}>{d.name}</div>
+                      <div className="text-[12.5px] mt-0.5" style={{ color: C.sub }}>Just this date · {(d.exercises || []).length} exercises</div>
+                    </div>
+                    <Plus size={16} style={{ color: C.blue }} />
+                  </button>
+                ))}
+              </div>
+            </>
+          )}
+          {hasProgram && canEditProgram && onNewSession && (
+            <Btn variant="secondary" className="w-full mb-4" icon={Plus} onClick={onNewSession}>Build a new session for this day</Btn>
+          )}
           {logs.length === 0 ? (
-            <div className="rounded-lg p-3.5 text-[15px] mb-4" style={{ background: C.panel, border: `1px dashed ${C.border}`, color: C.faint }}>Nothing scheduled this day.</div>
+            null
           ) : (
             <div className="space-y-2 mb-4">
               {/* Uses the shared row so the effort label and the athlete's note
@@ -29498,7 +29731,7 @@ function DayDetailModal({ open, onClose, date, day, allDays, logs, exById, onExe
           )}
           {otherDays.length > 0 && (
             <>
-              <ChalkDivider label={`Move a Session to ${weekday}`} />
+              <ChalkDivider label={`Or Repeat One Every ${weekday}`} />
               <div className="space-y-2">
                 {otherDays.map(d => (
                   <button key={d.id} onClick={() => onSetWeekday(d.id, weekday)} className="w-full text-left rounded-lg p-3.5 flex items-center justify-between" style={{ background: C.panel, border: `1px solid ${C.border}` }}>
