@@ -25,7 +25,7 @@ const H = await load(APP, [
   { name: "newAdjustId", kind: "const" },
   "storedPhasesValid", "fitPhasesToWeeks", "bakeGeneratedProgression", "skipExerciseInRange",
   "limitNewExerciseToRange", "limitNewExerciseToSpans", "programForAI", "applyAdjustOps", "validateAdjustedProgram",
-  "adjustDiff", "formatWeekList", "buildAdjustMessages",
+  "adjustDiff", "formatWeekList", "buildAdjustMessages", { name: "todayISO", kind: "const" }, { name: "toLocalISO", kind: "const" },
   "buildProgramPlan", "prescribeForWeek", "weekWithinPhase", "applyPhaseIntent", "applyProgression", "applyDeload", "applyStartRamp", "conditioningRestFloor", "parseRestSeconds", { name: "START_LEVELS", kind: "const" },
   "programHasWeeklyPlan", "dayHasWeeklyPlan", "programBlocks", "authoredBlocks", "authoredBlockStarts", "authoredBlocksLookReal",
   "weekEntryFor", "resolveExerciseForWeek", "resolveDayForWeek", "weekKeys", "resolvedFields", "tidyByWeek",
@@ -266,6 +266,43 @@ test("the newest request carries the program as it is now", () => {
   assert.match(last.content, /"id":"x1"/);
   assert.match(last.content, /Request: make week 4 a deload$/);
   assert.match(last.content, /"name":"Back Squat"/);
+});
+
+test("a whole new program: every old day out, new ones in, and a new start date (Isaiah, 8 Dec)", () => {
+  const ops = [
+    { op: "remove_day", day: "d1" }, { op: "remove_day", day: "d2" },
+    { op: "add_day", id: "n1", name: "Day 1", weekday: "Monday" },
+    { op: "add_exercise", days: ["n1"], exercise: { name: "Back Squat", section: "compound", sets: 4, reps: "5" } },
+    { op: "add_day", id: "n2", name: "Day 2", weekday: "Thursday" },
+    { op: "add_exercise", days: ["n2"], exercise: { name: "Power Clean", section: "explosive", sets: 5, reps: "3" } },
+    { op: "set_start", date: "2026-12-14" },
+  ];
+  const { program, newExercises } = H.applyAdjustOps(written(), ops, { exercises: LIB });
+  assert.deepEqual(program.days.map(d => d.name), ["Day 1", "Day 2"]);
+  assert.equal(program.startedOn, "2026-12-14");
+  assert.equal(H.validateAdjustedProgram(program, [...LIB, ...newExercises]), null);
+});
+
+test("removing every day with nothing added is still refused", () => {
+  const { program } = H.applyAdjustOps(written(), [{ op: "remove_day", day: "d1" }, { op: "remove_day", day: "d2" }], { exercises: LIB });
+  assert.match(H.validateAdjustedProgram(program, LIB), /no days/);
+  assert.throws(() => H.applyAdjustOps(written(), [{ op: "set_start", date: "next monday" }], { exercises: LIB }), /isn't a date/);
+});
+
+test("the AI is told today's date and the start date", () => {
+  const msgs = H.buildAdjustMessages([], { ...written(), startedOn: "2026-12-01" }, LIB, "start next Monday");
+  const last = msgs.at(-1).content;
+  assert.match(last, /^Today is \w+day \d{4}-\d{2}-\d{2}\./);
+  assert.match(last, /"startsOn":"2026-12-01"/);
+});
+
+test("the tab bar follows the screen's real bottom, and failures stay in the chat (8 Dec)", async () => {
+  const fs = await import("node:fs");
+  const src = fs.readFileSync(APP, "utf8");
+  assert.ok(src.includes("transform: keyboardGap ? `translateY(${keyboardGap}px)` : undefined,"));
+  assert.ok(src.includes("Math.max(0, Math.round(visibleBottom - window.innerHeight))"), "never moves the bar up");
+  assert.ok(src.includes('Say "try again" and I\'ll redo it.'));
+  assert.ok(src.includes("maxTokens: 20000,"));
 });
 
 for (const [name, fn] of tests) {

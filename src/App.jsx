@@ -10107,6 +10107,55 @@ const NAV_PARENT = {
   "athlete-booking": "athlete-ai",
 };
 
+// Isaiah, 8 Dec: the tab bar sat in the middle of the screen on his iPhone,
+// a keyboard's height up, and stayed there when he scrolled. iPhone home
+// screen apps can keep the page sized as if the keyboard were still open
+// after it closes, and anything pinned to the bottom follows that stale
+// size. This measures the gap between where the page thinks the bottom is
+// and where the screen's bottom really is, and moves the bar down by it.
+// It never moves the bar up, so with the keyboard really open nothing changes.
+function useStaleKeyboardGap() {
+  const [gap, setGap] = useState(0);
+  useEffect(() => {
+    if (typeof window === "undefined") return undefined;
+    const vv = window.visualViewport;
+    let raf = 0;
+    const measure = () => {
+      cancelAnimationFrame(raf);
+      raf = requestAnimationFrame(() => {
+        const visibleBottom = vv ? vv.offsetTop + vv.height : window.innerHeight;
+        const g = Math.max(0, Math.round(visibleBottom - window.innerHeight));
+        setGap(prev => (Math.abs(prev - g) > 1 ? g : prev));
+      });
+    };
+    // When a box loses focus the keyboard goes; nudging the scroll makes the
+    // phone lay the page out again, which is often enough on its own.
+    const onBlur = (e) => {
+      const t = e.target;
+      if (!t || !/^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName || "") && !t.isContentEditable) return;
+      setTimeout(() => { window.scrollTo(window.scrollX, window.scrollY); measure(); }, 60);
+      setTimeout(measure, 400);
+    };
+    measure();
+    vv?.addEventListener("resize", measure);
+    vv?.addEventListener("scroll", measure);
+    window.addEventListener("resize", measure);
+    window.addEventListener("scroll", measure, { passive: true });
+    document.addEventListener("focusout", onBlur);
+    document.addEventListener("visibilitychange", measure);
+    return () => {
+      cancelAnimationFrame(raf);
+      vv?.removeEventListener("resize", measure);
+      vv?.removeEventListener("scroll", measure);
+      window.removeEventListener("resize", measure);
+      window.removeEventListener("scroll", measure);
+      document.removeEventListener("focusout", onBlur);
+      document.removeEventListener("visibilitychange", measure);
+    };
+  }, []);
+  return gap;
+}
+
 function BottomNav({ items, active, onChange }) {
   // An athlete with a coach now carries seven tabs. At 390px that is about
   // 55px each, so the horizontal padding has to give way or the labels clip.
@@ -10117,9 +10166,11 @@ function BottomNav({ items, active, onChange }) {
   // booking switched on). At 390px that is 48px each, so the labels drop
   // another half point and the padding goes to almost nothing.
   const veryTight = items.length >= 8;
+  const keyboardGap = useStaleKeyboardGap();
   return (
     <div className="fixed bottom-0 left-0 right-0 z-20 flex justify-around items-center py-2"
       style={{
+        transform: keyboardGap ? `translateY(${keyboardGap}px)` : undefined,
         // Clear of the iPhone home indicator. 8px is the old py-2 bottom; the
         // inset is zero in a desktop browser.
         paddingBottom: "calc(8px + env(safe-area-inset-bottom))",
@@ -27898,6 +27949,7 @@ function programForAI(program, exercises, { withWeeks = true } = {}) {
   return {
     name: program?.name || "Program",
     weeks: total,
+    startsOn: program?.startedOn || null,
     phases: blocks.map(b => ({ name: b.name || `Phase ${b.index}`, startWeek: b.startWeek, endWeek: b.endWeek })),
     phasesNamedByCoach: storedPhasesValid(program?.phases, total),
     weeksWrittenOut: programHasWeeklyPlan(program),
@@ -28080,6 +28132,12 @@ function applyAdjustOps(program, ops, { exercises = [] } = {}) {
         p.phases = list;
         break;
       }
+      case "set_start": {
+        const d = String(op.date || "").slice(0, 10);
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(d) || Number.isNaN(Date.parse(d + "T12:00:00"))) throw new Error(`"${op.date}" isn't a date.`);
+        p.startedOn = d;
+        break;
+      }
       case "rename_program": {
         const n = String(op.name || "").trim();
         if (!n) throw new Error("A new program name can't be blank.");
@@ -28119,7 +28177,10 @@ function applyAdjustOps(program, ops, { exercises = [] } = {}) {
       }
       case "remove_day": {
         findDay(op.day);
-        if ((p.days || []).length <= 1) throw new Error("A program needs at least one day.");
+        // Isaiah, 8 Dec: "make me a new program" removes the old days before
+        // adding the new ones, and this stopped it at the last old day. A
+        // program left with no days at the end is still refused, by
+        // validateAdjustedProgram.
         p.days = p.days.filter(d => d.id !== op.day);
         break;
       }
@@ -28251,6 +28312,7 @@ Operations:
 {"op":"set_phases","phases":[{"name":"Foundation","startWeek":1,"endWeek":6},{"name":"Speed-Strength","startWeek":7,"endWeek":12}]}
   Phases must run from week 1 to the last week with no gaps or overlaps.
 {"op":"rename_program","name":"..."}
+{"op":"set_start","date":"2026-12-14"}   (the date week 1 begins; "startsOn" in the program is the current one)
 {"op":"update_day","day":"day id","name":"...","weekday":"Monday","mode":"in_person"}   (weekday is Monday to Sunday, or null to unschedule; mode is "in_person" or "online" for how the session runs)
 {"op":"add_day","id":"new-day-1","name":"...","weekday":"Friday","copyFrom":"optional day id"}   then add_exercise to "new-day-1" if it is not a copy
 {"op":"remove_day","day":"day id"}
@@ -28265,7 +28327,10 @@ How to work:
 - "Every Tuesday" means the days whose weekday is Tuesday. "Lower days" means days whose name or exercises make them lower body days. "Main lifts" means the compound section.
 - A deload week: about 60 percent of the sets (rounded, at least 1) and RPE about 2 lower, same movements.
 - If the request is unclear, would remove everything from a day, or you can't do it with these operations, return "ops": [] and ask one short question in "reply".
-- Never invent ids. New days get a new id you choose, as in add_day.`;
+- Never invent ids. New days get a new id you choose, as in add_day.
+- A rebuild or "a new program" is allowed: remove_day the old days and add_day the new ones, each with its exercises. Every day must end up with exercises.
+- "Do it again", "try again" or "go" means: do their last request from this conversation that wasn't done.
+- Today's date is given with each request; use it for "tomorrow", "next Monday" and the like.`;
 
 // The conversation as the model gets it: earlier turns as plain text, and the
 // program as it is right now attached to the newest request only, so it
@@ -28280,7 +28345,9 @@ function buildAdjustMessages(history, program, exercises, request) {
   // The server refuses bodies over 100 KB. A long written-out program can get
   // close, so the per-week detail goes first if it has to.
   if (json.length > 80000) json = JSON.stringify(programForAI(program, exercises, { withWeeks: false }));
-  return [...turns, { role: "user", content: `Current program:\n${json}\n\nRequest: ${request}` }];
+  const today = todayISO();
+  const weekday = new Date(today + "T12:00:00").toLocaleDateString("en-US", { weekday: "long" });
+  return [...turns, { role: "user", content: `Today is ${weekday} ${today}.\n\nCurrent program:\n${json}\n\nRequest: ${request}` }];
 }
 
 // ---------- the program board ----------
@@ -28471,6 +28538,7 @@ async function saveWholeProgram(state, setState, updated, newExercises = [], sum
     weeks: updated.weeks,
     name: updated.name,
     phases: updated.phases || null,
+    ...(updated.startedOn ? { started_on: updated.startedOn } : {}),
   };
   let { error } = await supabase.from("programs").update(patch).eq("id", updated.id);
   // Until the phases column exists (migration 011), save everything else
@@ -28601,7 +28669,9 @@ function AdjustChat({ state, setState, program, authorId, onClose, compact = fal
       const raw = await callAI({
         system: ADJUST_SYSTEM,
         messages: buildAdjustMessages(messages, before, state.exercises, text),
-        maxTokens: 8000,
+        // A whole new program is a lot of operations; 8000 cut one off
+        // mid-reply (Isaiah, 8 Dec) and nothing came back at all.
+        maxTokens: 20000,
       });
       const parsed = parseAIJson(raw);
       const ops = Array.isArray(parsed?.ops) ? parsed.ops : [];
@@ -28628,7 +28698,7 @@ function AdjustChat({ state, setState, program, authorId, onClose, compact = fal
             changes = {
               rows: diff.rows, other: diff.other, workouts: diff.workouts, undone: false,
               // Kept with the message so Undo still works after the page is closed.
-              before: { name: before.name, weeks: before.weeks, phases: before.phases || null, days: denormalizeDays(before.days, { ...state, exercises: lib }) },
+              before: { name: before.name, weeks: before.weeks, phases: before.phases || null, startedOn: before.startedOn || null, days: denormalizeDays(before.days, { ...state, exercises: lib }) },
             };
           }
         }
@@ -28642,7 +28712,12 @@ function AdjustChat({ state, setState, program, authorId, onClose, compact = fal
         setMessages(m => m.map(x => (x.id === aiMsg.id ? saved : x)));
       }
     } catch (err) {
-      setError(err?.message || "Something went wrong. Nothing was changed.");
+      // Kept in the conversation, so "try again" has something to go on
+      // (8 Dec: after a silent failure the AI said there was nothing to redo).
+      const failMsg = { id: newAdjustId("m"), role: "assistant",
+        text: `I couldn't finish that one, so nothing was changed. Say "try again" and I'll redo it.${/time|abort/i.test(err?.message || "") ? " It took too long, so a smaller step at a time may work better." : ""}` };
+      setMessages(m => [...m, failMsg]);
+      store(failMsg).then(saved => setMessages(m => m.map(x => (x.id === failMsg.id ? saved : x))));
     }
     setBusy(false);
   };
@@ -28655,7 +28730,8 @@ function AdjustChat({ state, setState, program, authorId, onClose, compact = fal
     let extra = [];
     if (!restored && msg.changes?.before) {
       const { days, newExercises } = buildDaysWithExerciseIds(msg.changes.before.days, state);
-      restored = { ...programRef.current, name: msg.changes.before.name, weeks: msg.changes.before.weeks, phases: msg.changes.before.phases || null, days };
+      restored = { ...programRef.current, name: msg.changes.before.name, weeks: msg.changes.before.weeks, phases: msg.changes.before.phases || null, days,
+        ...(msg.changes.before.startedOn ? { startedOn: msg.changes.before.startedOn } : {}) };
       extra = newExercises;
     }
     if (!restored) { setError("That change can't be undone any more."); setBusy(false); return; }
