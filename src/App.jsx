@@ -28330,7 +28330,13 @@ How to work:
 - Never invent ids. New days get a new id you choose, as in add_day.
 - A rebuild or "a new program" is allowed: remove_day the old days and add_day the new ones, each with its exercises. Every day must end up with exercises.
 - "Do it again", "try again" or "go" means: do their last request from this conversation that wasn't done.
-- Today's date is given with each request; use it for "tomorrow", "next Monday" and the like.`;
+- Today's date is given with each request; use it for "tomorrow", "next Monday" and the like.
+- If they ask a question rather than for a change, answer it in "reply" (up to five short sentences) with "ops": [].`;
+
+// Added to the above for a client whose program belongs to their coach.
+const ADJUST_READ_ONLY = `
+
+This person follows a program their coach wrote and cannot change it. Never return any ops: always "ops": []. Answer their questions about the program in "reply". If they ask for a change, say what they could ask their coach for, in one sentence.`;
 
 // The conversation as the model gets it: earlier turns as plain text, and the
 // program as it is right now attached to the newest request only, so it
@@ -28606,7 +28612,101 @@ function ChangeCard({ changes, canUndo, undoHint, onUndo, busy }) {
   );
 }
 
-function AdjustChat({ state, setState, program, authorId, onClose, compact = false }) {
+// The AI, one tap away on every screen (Isaiah, 8 Dec, after Relay: "there's
+// always an AI icon where you can just talk to it at any given time"). It
+// opens the same Adjust with AI chat, on the program that fits the screen:
+// a coach on a client's page gets that client's program, everyone else their
+// own, and a picker switches between them. A client with a coach can ask
+// about their program but not change it, as everywhere else in the app.
+// Not mid-workout, and not over a message box's Send button.
+const ASSISTANT_HIDDEN_ON = new Set(["athlete-workout", "coach-session", "coach-messages", "athlete-ai"]);
+
+function assistantOptions(state, isCoach) {
+  const out = [];
+  const mine = state.me?.customProgram || (state.programs || []).find(p => p.id === state.me?.program);
+  if (mine) out.push({ key: "me", label: isCoach ? "My training" : "My program", program: mine, readOnly: !isCoach && !!state.me?.coachId });
+  if (isCoach) {
+    for (const a of state.athletes || []) {
+      const p = (state.programs || []).find(x => x.id === a.program);
+      if (p) out.push({ key: a.id, label: a.name || "Client", program: p, readOnly: false });
+    }
+  }
+  return out;
+}
+
+function AIAssistant({ state, setState, view, navParam, isCoach, userId }) {
+  const [open, setOpen] = useState(false);
+  const [pick, setPick] = useState(null);
+  const wide = useIsWide();
+  if (!userId || ASSISTANT_HIDDEN_ON.has(view)) return null;
+  const options = assistantOptions(state, isCoach);
+  const fromScreen = view === "coach-athlete-detail" && options.some(o => o.key === navParam) ? navParam : null;
+  const current = options.find(o => o.key === (pick || fromScreen)) || options[0] || null;
+  const close = () => { setOpen(false); setPick(null); };
+
+  const button = (
+    <button type="button" onClick={() => setOpen(true)} aria-label="Ask the AI"
+      className="fixed z-40 rounded-full flex items-center justify-center gap-1.5 font-bold text-[14px]"
+      style={{
+        right: wide ? 28 : 16,
+        bottom: wide ? 28 : "calc(84px + env(safe-area-inset-bottom))",
+        height: 52, padding: "0 18px 0 15px", color: "#fff",
+        background: `linear-gradient(180deg, ${C.gradFrom}, ${C.gradTo})`,
+        boxShadow: `0 8px 24px ${C.blue}55, 0 2px 6px rgba(0,0,0,.25)`,
+      }}>
+      <Sparkles size={19} /> AI
+    </button>
+  );
+  if (!open) return button;
+
+  const picker = options.length > 1 ? (
+    <div className="px-4 pt-3 pb-2 shrink-0" style={{ background: C.panel, borderBottom: `1px solid ${C.border}` }}>
+      <label className="block text-[11px] uppercase tracking-[.16em] font-semibold mb-1" style={{ color: C.faint }}>Working on</label>
+      <select value={current?.key || ""} onChange={e => setPick(e.target.value)} aria-label="Which program"
+        className="w-full rounded-xl px-3 py-2 text-[14px] font-semibold"
+        style={{ background: C.bg, border: `1px solid ${C.border}`, color: C.text }}>
+        {options.map(o => <option key={o.key} value={o.key}>{o.label}: {o.program.name || "Program"}</option>)}
+      </select>
+    </div>
+  ) : null;
+
+  const body = current ? (
+    <div className="flex flex-col min-h-0 flex-1">
+      {picker}
+      <div className="flex-1 min-h-0">
+        <AdjustChat key={current.program.id} state={state} setState={setState} program={current.program}
+          authorId={userId} onClose={close} readOnly={current.readOnly} />
+      </div>
+    </div>
+  ) : (
+    <div className="flex flex-col flex-1">
+      <div className="flex items-center justify-between px-4 py-3" style={{ borderBottom: `1px solid ${C.border}` }}>
+        <div className="font-semibold text-[15px] flex items-center gap-2" style={{ fontFamily: DISPLAY, color: C.text }}><Sparkles size={16} style={{ color: C.blue }} /> AI</div>
+        <button onClick={close} aria-label="Close" className="rounded-full w-8 h-8 flex items-center justify-center" style={{ background: C.bg }}><X size={16} style={{ color: C.sub }} /></button>
+      </div>
+      <p className="p-4 text-[14px]" style={{ color: C.sub }}>
+        {isCoach
+          ? "Once a client has a program, or you have your own, I can change any of it from here."
+          : "Once you have a program, I can change it or answer questions about it from here. Build one from My Workout."}
+      </p>
+    </div>
+  );
+
+  return (
+    <>
+      <div className="fixed inset-0 z-[55]" style={{ background: "rgba(0,0,0,.45)" }} onClick={close} />
+      <div role="dialog" aria-modal="true" aria-label="AI"
+        className="fixed z-[56] flex flex-col overflow-hidden"
+        style={wide
+          ? { top: 0, right: 0, bottom: 0, width: 420, background: C.panel, borderLeft: `1px solid ${C.border}`, boxShadow: "-12px 0 40px rgba(0,0,0,.35)" }
+          : { left: 0, right: 0, bottom: 0, top: "max(env(safe-area-inset-top), 44px)", background: C.panel, borderRadius: "20px 20px 0 0" }}>
+        {body}
+      </div>
+    </>
+  );
+}
+
+function AdjustChat({ state, setState, program, authorId, onClose, compact = false, readOnly = false }) {
   const me = authorId || null;
   const [messages, setMessages] = useState([]);
   const [input, setInput] = useState("");
@@ -28667,14 +28767,15 @@ function AdjustChat({ state, setState, program, authorId, onClose, compact = fal
     try {
       store(userMsg).then(saved => setMessages(m => m.map(x => (x.id === userMsg.id ? saved : x))));
       const raw = await callAI({
-        system: ADJUST_SYSTEM,
+        system: readOnly ? ADJUST_SYSTEM + ADJUST_READ_ONLY : ADJUST_SYSTEM,
         messages: buildAdjustMessages(messages, before, state.exercises, text),
         // A whole new program is a lot of operations; 8000 cut one off
         // mid-reply (Isaiah, 8 Dec) and nothing came back at all.
         maxTokens: 20000,
       });
       const parsed = parseAIJson(raw);
-      const ops = Array.isArray(parsed?.ops) ? parsed.ops : [];
+      // Asking only: whatever comes back, nothing is changed.
+      const ops = !readOnly && Array.isArray(parsed?.ops) ? parsed.ops : [];
       let reply = String(parsed?.reply || "").trim() || (ops.length ? "Done." : "Can you say a bit more about what to change?");
       let changes = null;
       if (ops.length) {
@@ -28770,11 +28871,13 @@ function AdjustChat({ state, setState, program, authorId, onClose, compact = fal
         {messages.length === 0 && !busy && (
           <div>
             <p className="text-[13px] leading-relaxed" style={{ color: C.sub }}>
-              Describe a change to {program?.name || "this program"} and it's made straight away. Any weeks, days,
-              phases, sections or exercises. Every change can be undone. Logged workouts are never touched.
+              {readOnly
+                ? <>Ask anything about {program?.name || "your program"}: what a session is for, how hard to push, what to swap. Changes to it go through your coach.</>
+                : <>Describe a change to {program?.name || "this program"} and it's made straight away, or ask about it. Any weeks, days,
+                  phases, sections or exercises. Every change can be undone. Logged workouts are never touched.</>}
             </p>
             <div className="mt-3 space-y-2">
-              {examples.map(t => (
+              {(readOnly ? ["What is today's session for?", "How heavy should my main lift feel this week?", "What can I swap if my shoulder is sore?"] : examples).map(t => (
                 <button key={t} onClick={() => send(t)} className="w-full text-left rounded-xl px-3 py-2 text-[12.5px]"
                   style={{ background: C.bg, border: `1px solid ${C.border}`, color: C.text }}>{t}</button>
               ))}
@@ -29459,7 +29562,7 @@ function CalendarViewPage({ state, setState, nav }) {
 
       {selecting && (
         <div className="fixed left-0 right-0 z-30 px-4"
-          style={{ bottom: "calc(76px + env(safe-area-inset-bottom))" }}>
+          style={{ bottom: "calc(146px + env(safe-area-inset-bottom))" }}>
           <div className="max-w-xl mx-auto rounded-2xl p-3 flex items-center gap-2"
             style={{ background: C.panel, border: `1px solid ${C.border}`, boxShadow: "0 10px 30px rgba(0,0,0,.35)" }}>
             <span className="text-[13px] font-semibold flex-1 min-w-0" style={{ color: C.text }}>
@@ -33676,6 +33779,7 @@ function AppInner() {
         {tourOpen && <FirstRunTour hasCoach={!!state.me?.coachId} role={tourRole} onDone={closeTour} />}
         {authed && !legalAgreed && <TermsGate onAccepted={() => setLegalAgreed(true)} onLogout={nav.logout} birthday={state.me?.intake?.birthday} />}
         {authed && legalAgreed && <JoinLinkPrompt state={state} setState={setState} isCoach={authed === "coach"} userId={authUserId} />}
+        {authed && legalAgreed && <AIAssistant state={state} setState={setState} view={view} navParam={navParam} isCoach={authed === "coach"} userId={authUserId} />}
         {authed && legalAgreed && !joinCodeFromLink() && view !== "athlete-workout" && view !== "coach-session" && (
           <PhoneSetupGate userId={authUserId} forCoach={authed === "coach"} />
         )}

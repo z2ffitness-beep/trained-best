@@ -1,0 +1,37 @@
+// Isaiah, 8 Dec: the AI one tap away on every screen.
+import assert from "node:assert/strict";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { load, readSource } from "./extract.mjs";
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const APP = path.join(here, "..", "src", "App.jsx");
+const src = readSource(APP);
+const H = await load(APP, ["assistantOptions"]);
+let passed = 0; const tests = []; const test = (n, f) => tests.push([n, f]);
+
+const programs = [{ id: "p0", name: "Mine" }, { id: "p1", name: "Mitch's" }, { id: "p2", name: "Rasaam's" }];
+test("a coach gets their own training and every client with a program", () => {
+  const o = H.assistantOptions({ me: { program: "p0" }, programs, athletes: [{ id: "a1", name: "Mitchell", program: "p1" }, { id: "a2", name: "Rasaam", program: "p2" }, { id: "a3", name: "New", program: null }] }, true);
+  assert.deepEqual(o.map(x => x.key), ["me", "a1", "a2"]);
+  assert.ok(o.every(x => !x.readOnly));
+});
+test("a client with a coach can ask but not change", () => {
+  const o = H.assistantOptions({ me: { program: "p1", coachId: "c1" }, programs, athletes: [] }, false);
+  assert.equal(o.length, 1); assert.equal(o[0].readOnly, true);
+});
+test("someone training alone can change their own", () => {
+  const o = H.assistantOptions({ me: { program: "p1", coachId: null }, programs }, false);
+  assert.equal(o[0].readOnly, false);
+});
+test("it is on every screen but mid-workout and the message boxes, and asking-only never changes anything", () => {
+  assert.ok(src.includes('<AIAssistant state={state} setState={setState} view={view} navParam={navParam} isCoach={authed === "coach"} userId={authUserId} />'));
+  assert.ok(src.includes('new Set(["athlete-workout", "coach-session", "coach-messages", "athlete-ai"])'));
+  assert.ok(src.includes("const ops = !readOnly && Array.isArray(parsed?.ops) ? parsed.ops : [];"));
+  assert.ok(src.includes('view === "coach-athlete-detail" && options.some(o => o.key === navParam) ? navParam : null'), "a client's page opens on that client");
+});
+
+for (const [name, fn] of tests) {
+  try { await fn(); passed++; } catch (err) { console.error(`FAIL  ${name}\n      ${err.message}`); process.exitCode = 1; }
+}
+console.log(`${passed}/${tests.length} passed`);
