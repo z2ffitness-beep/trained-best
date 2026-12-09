@@ -18,7 +18,7 @@ test("Adjust with AI listens into its own box", () => {
 });
 
 test("sending stops listening, and errors are shown", () => {
-  assert.match(chat, /const send = async \(textArg\) => \{\s*speech\.stop\(\);/);
+  assert.match(chat, /const send = async \(textArg\) => \{\s*speech\.clear\(\);/);
   assert.ok(chat.includes("{speech.error && <div"));
 });
 

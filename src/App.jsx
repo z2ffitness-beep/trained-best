@@ -12555,6 +12555,9 @@ function useSpeechToText(text, setText) {
   const lastHeardAt = useRef(0);
   const hiccups = useRef(0);
   const restartTimer = useRef(null);
+  // Bumped when what was said has been sent (9 Dec): words the phone hands
+  // back after that belong to the message already gone, not the empty box.
+  const runRef = useRef(0);
   const supported = !!speechRecognitionCtor();
   const ios = isIOSDevice();
 
@@ -12574,6 +12577,18 @@ function useSpeechToText(text, setText) {
     try { recRef.current?.stop(); } catch { /* already stopped */ }
     setListening(false);
   };
+  // Stop and forget: the message was sent, the box is empty, and the last
+  // words the phone returns after stopping must not refill it (Isaiah, 9 Dec:
+  // "once I press send ... it should be deleted from the text box").
+  const clear = () => {
+    runRef.current += 1;
+    wantRef.current = false;
+    keptRef.current = "";
+    if (restartTimer.current) { clearTimeout(restartTimer.current); restartTimer.current = null; }
+    clearQuiet();
+    try { recRef.current?.abort(); } catch { /* already stopped */ }
+    setListening(false);
+  };
 
   // Isaiah, 2 Dec: "it only works for a few words and it just stops".
   // One phrase at a time means a restart after every pause, and iPhone often
@@ -12588,6 +12603,7 @@ function useSpeechToText(text, setText) {
     const Ctor = speechRecognitionCtor();
     if (!Ctor || !wantRef.current) return;
     const rec = new Ctor();
+    const run = runRef.current;
     const longRun = !ios || iosLong();
     rec.lang = (typeof navigator !== "undefined" && navigator.language) || "en-US";
     rec.continuous = longRun;
@@ -12601,6 +12617,7 @@ function useSpeechToText(text, setText) {
     let silentTimer = null;
     const clearSilent = () => { if (silentTimer) { clearTimeout(silentTimer); silentTimer = null; } };
     rec.onresult = (e) => {
+      if (run !== runRef.current) return;
       gotWords = true;
       clearSilent();
       heardRef.current = true;
@@ -12645,6 +12662,7 @@ function useSpeechToText(text, setText) {
     };
     rec.onend = () => {
       clearSilent();
+      if (run !== runRef.current) return;
       const heard = heardRun.trim();
       if (heard) { keptRef.current = [keptRef.current, heard].filter(Boolean).join(" "); emptyRuns.current = 0; lastHeardAt.current = Date.now(); setText(keptRef.current); }
       else emptyRuns.current += 1;
@@ -12708,7 +12726,7 @@ function useSpeechToText(text, setText) {
     if (restartTimer.current) clearTimeout(restartTimer.current);
     try { recRef.current?.abort(); } catch { /* gone */ }
   }, []);
-  return { supported, listening, error, start, stop };
+  return { supported, listening, error, start, stop, clear };
 }
 
 function VoiceLogSheet({ open, onClose, title, scope, unit, onApply }) {
@@ -15105,6 +15123,7 @@ function RemoveAthleteModal({ open, onClose, athlete, booking, myUserId, removin
 const ATHLETE_TABS = [
   { key: "overview", label: "Overview" },
   { key: "program", label: "Program" },
+  { key: "calendar", label: "Calendar" },
   { key: "progress", label: "Progress" },
   { key: "notes", label: "Notes" },
 ];
@@ -15908,6 +15927,10 @@ function CoachAthleteDetail({ state, setState, nav, athleteId, myUserId }) {
             </div>
           )}
         </>)}
+
+        {tab === "calendar" && (
+          <CalendarViewPage state={state} setState={setState} nav={nav} client={athlete} />
+        )}
 
         {tab === "progress" && (<>
           <ChalkDivider label="How they’ve been" />
@@ -28782,7 +28805,7 @@ function AdjustChat({ state, setState, program, authorId, onClose, compact = fal
   const latestUndoable = [...messages].reverse().find(m => m.changes && !m.changes.undone && m.changes.workouts + (m.changes.other || []).length > 0);
 
   const send = async (textArg) => {
-    speech.stop();
+    speech.clear();
     const text = String(textArg ?? input).trim();
     if (!text || busy) return;
     setInput("");
@@ -29333,9 +29356,14 @@ function calendarSessionOn(program, moves, ds) {
   return null;
 }
 
-function CalendarViewPage({ state, setState, nav }) {
+// With `client` (Isaiah, 9 Dec: "I need to be able to view my client programs
+// within that calendar view ... on Thursday, December 10th, they're doing
+// XYZ"), the same calendar shows a client's program, sessions, moves and
+// logged days, on their page, to look at: changes go through the program tab.
+function CalendarViewPage({ state: realState, setState, nav, client = null }) {
+  const state = client ? clientWorkoutView(realState, client) : realState;
   // Program board first, the month calendar one tap away (Isaiah, 26 Oct).
-  const [weekView, setWeekView] = useState("program");
+  const [weekView, setWeekView] = useState(client ? "calendar" : "program");
   const wideCal = useIsWide();
   const [openDate, setOpenDate] = useState(null);
   const [detailExercise, setDetailExercise] = useState(null);
@@ -29344,12 +29372,13 @@ function CalendarViewPage({ state, setState, nav }) {
   // time the bottom comes near, and earlier months on request.
   const [months, setMonths] = useState(() => {
     const now = new Date();
-    return Array.from({ length: 8 }, (_, i) => new Date(now.getFullYear(), now.getMonth() - 1 + i, 1));
+    // On a client's page it opens on this month, without jumping the page.
+    return Array.from({ length: 8 }, (_, i) => new Date(now.getFullYear(), now.getMonth() - (client ? 0 : 1) + i, 1));
   });
   const moreRef = useRef(null);
   const thisMonthRef = useRef(null);
   useEffect(() => {
-    if (weekView !== "calendar") return undefined;
+    if (weekView !== "calendar" || client) return undefined;
     const t = setTimeout(() => thisMonthRef.current?.scrollIntoView({ block: "start" }), 0);
     return () => clearTimeout(t);
   }, [weekView]);
@@ -29419,7 +29448,7 @@ function CalendarViewPage({ state, setState, nav }) {
     if (!d) return;
     saveSessionMove(setState, state.me.id, { programDay: d.name, fromDate: ds, toDate: ds, kind: "move" });
   };
-  const canEditProgram = !state.me.coachId;
+  const canEditProgram = !client && !state.me.coachId;
   const newSessionOn = (ds) => {
     const weekday = WEEKDAY_ORDER[(new Date(ds + "T00:00:00").getDay() + 6) % 7];
     const id = "d" + Date.now();
@@ -29484,10 +29513,16 @@ function CalendarViewPage({ state, setState, nav }) {
   }
 
   return (
-    <div className="pb-28">
-      <TopBar title="Week" onLogout={nav.logout} />
-      <div className="px-5 pt-5">
-        <div className="mb-4">{weekTabs}</div>
+    <div className={client ? "" : "pb-28"}>
+      {!client && <TopBar title="Week" onLogout={nav.logout} />}
+      <div className={client ? "" : "px-5 pt-5"}>
+        {!client && <div className="mb-4">{weekTabs}</div>}
+        {client && !myProgram && (
+          <div className="rounded-2xl p-5 text-center mb-4" style={{ ...card(), border: `1px dashed ${C.border}` }}>
+            <div className="text-[15px] font-semibold" style={{ color: C.text }}>No program yet</div>
+            <p className="text-[12.5px] mt-1" style={{ color: C.sub }}>Give {client.name?.split(" ")[0] || "them"} one from the Program tab and their sessions show here.</p>
+          </div>
+        )}
 
         {/* No workout can be started from here (Isaiah, 24 Oct): the only ways
             in are My Workout on the Program tab and the top of Home. This
@@ -29496,11 +29531,11 @@ function CalendarViewPage({ state, setState, nav }) {
           <button type="button" onClick={showEarlier} className="text-[13px] font-semibold flex items-center gap-1" style={{ color: C.blue }}>
             <ChevronUp size={15} /> Earlier months
           </button>
-          <button type="button" onClick={() => (selecting ? stopSelecting() : setSelecting(true))}
+          {!client && <button type="button" onClick={() => (selecting ? stopSelecting() : setSelecting(true))}
             className="text-[13px] font-semibold rounded-full px-3.5 py-1.5"
             style={{ background: selecting ? C.blue : `${C.blue}1f`, color: selecting ? "#fff" : C.blue }}>
             {selecting ? "Done" : "Select days"}
-          </button>
+          </button>}
         </div>
         {selecting && (
           <p className="text-[12.5px] mb-3" style={{ color: C.sub }}>
@@ -29597,7 +29632,7 @@ function CalendarViewPage({ state, setState, nav }) {
 
         {!selecting && (
           <p className="text-[12.5px] text-center mb-5" style={{ color: C.sub }}>
-            Tap a day to see, edit, move or delete its session, or to add one.
+            {client ? "Tap a day to see its whole session." : "Tap a day to see, edit, move or delete its session, or to add one."}
           </p>
         )}
       </div>
@@ -29630,13 +29665,14 @@ function CalendarViewPage({ state, setState, nav }) {
         addedOnDate={!!(openDate && sessionOn(openDate)?.added)}
         hasProgram={!!myProgram}
         canEditProgram={canEditProgram}
-        onDeleteDate={() => { deleteDate(openDate); setOpenDate(null); }}
-        onRestoreDate={() => restoreDate(openDate)}
-        onAddOnDate={(dayId) => { addOnDate(dayId, openDate); }}
-        onNewSession={() => newSessionOn(openDate)}
-        onEditSession={(dayId) => { setOpenDate(null); nav.go("athlete-program-edit", dayId); }}
-        onDeleteWorkoutDay={deleteWorkoutDay}
-        onStartProgram={() => { setOpenDate(null); nav.go("athlete-workout"); }}
+        viewOnly={!!client}
+        onDeleteDate={client ? null : () => { deleteDate(openDate); setOpenDate(null); }}
+        onRestoreDate={client ? null : () => restoreDate(openDate)}
+        onAddOnDate={client ? null : (dayId) => { addOnDate(dayId, openDate); }}
+        onNewSession={client ? null : () => newSessionOn(openDate)}
+        onEditSession={client ? null : (dayId) => { setOpenDate(null); nav.go("athlete-program-edit", dayId); }}
+        onDeleteWorkoutDay={client ? null : deleteWorkoutDay}
+        onStartProgram={client ? null : () => { setOpenDate(null); nav.go("athlete-workout"); }}
         allDays={myProgram?.days || []}
         logs={openDate ? (logsByDate[openDate] || []) : []}
         exById={id => state.exercises.find(e => e.id === id)}
@@ -29645,7 +29681,7 @@ function CalendarViewPage({ state, setState, nav }) {
         onAddSkip={addSkip}
         onRemoveSkip={removeSkip}
         colorOf={(id) => programDayColor(myProgram, id)}
-        onDoToday={openDate && openDate > todayISO() && scheduledDayFor(openDate) ? () => doToday(scheduledDayFor(openDate), openDate) : null}
+        onDoToday={!client && openDate && openDate > todayISO() && scheduledDayFor(openDate) ? () => doToday(scheduledDayFor(openDate), openDate) : null}
       />
       <ExerciseDetailModal open={!!detailExercise} onClose={() => setDetailExercise(null)} exercise={detailExercise}
         canAddPhoto={canCurateExercisePhotos(state)} userId={state.coachProfile?.id}
@@ -29657,7 +29693,8 @@ function CalendarViewPage({ state, setState, nav }) {
 
 function DayDetailModal({ open, onClose, date, day, allDays, logs, exById, onExerciseClick, onSetWeekday, onAddSkip, onRemoveSkip, colorOf, onDoToday = null,
   deletedDay = null, addedOnDate = false, hasProgram = true, canEditProgram = false,
-  onDeleteDate = null, onRestoreDate = null, onAddOnDate = null, onNewSession = null, onEditSession = null, onDeleteWorkoutDay = null, onStartProgram = null }) {
+  onDeleteDate = null, onRestoreDate = null, onAddOnDate = null, onNewSession = null, onEditSession = null, onDeleteWorkoutDay = null, onStartProgram = null,
+  viewOnly = false }) {
   const [clearStart, setClearStart] = useState("");
   const [clearEnd, setClearEnd] = useState("");
   const [confirmDelete, setConfirmDelete] = useState(false);
@@ -29763,6 +29800,7 @@ function DayDetailModal({ open, onClose, date, day, allDays, logs, exById, onExe
             ))}
           </div>
 
+          {!viewOnly && (<>
           <ChalkDivider label="Repeats Every Week On" />
           {/* Closing after the move matters. This modal is titled by a DATE and
               its contents are looked up from that date, so moving the session
@@ -29825,6 +29863,7 @@ function DayDetailModal({ open, onClose, date, day, allDays, logs, exById, onExe
               </button>
             )
           )}
+          </>)}
         </div>
       ) : (
         <div>
@@ -29874,7 +29913,7 @@ function DayDetailModal({ open, onClose, date, day, allDays, logs, exById, onExe
               {logs.map(l => <SessionLogRow key={l.id} log={l} />)}
             </div>
           )}
-          {otherDays.length > 0 && (
+          {!viewOnly && otherDays.length > 0 && (
             <>
               <ChalkDivider label={`Or Repeat One Every ${weekday}`} />
               <div className="space-y-2">

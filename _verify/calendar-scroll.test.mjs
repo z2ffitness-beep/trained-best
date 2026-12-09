@@ -58,6 +58,19 @@ test("the page: scrolling months, select and delete, add, edit, build new, start
   assert.ok(!src.includes("setCursor(c =>"), "the month arrows are gone");
 });
 
+test("a coach sees a client's program in the same calendar, to look at (9 Dec)", () => {
+  assert.ok(src.includes('{ key: "calendar", label: "Calendar" },'));
+  assert.ok(src.includes("<CalendarViewPage state={state} setState={setState} nav={nav} client={athlete} />"));
+  assert.ok(src.includes("const state = client ? clientWorkoutView(realState, client) : realState;"));
+  assert.ok(src.includes("viewOnly={!!client}"));
+  assert.ok(src.includes("onDeleteDate={client ? null :"));
+});
+
+test("sending clears the box, and the mic can't refill it (9 Dec)", () => {
+  assert.ok(src.includes("  const send = async (textArg) => {\n    speech.clear();"));
+  assert.equal((src.match(/if \(run !== runRef\.current\) return;/g) || []).length, 2);
+});
+
 for (const [name, fn] of tests) {
   try { await fn(); passed++; } catch (err) { console.error(`FAIL  ${name}\n      ${err.message}`); process.exitCode = 1; }
 }

@@ -52,8 +52,9 @@ const whichTab = (needle) => Object.keys(panels).filter(k => inTab(k, needle));
 
 // ---------- the tabs and the panels agree ----------
 
-test("there are four tabs and they are the four agreed", () => {
-  assert.deepEqual(ATHLETE_TABS.map(t => t.key), ["overview", "program", "progress", "notes"]);
+test("there are five tabs and they are the five agreed", () => {
+  // Calendar added 9 Dec: the client's program by date.
+  assert.deepEqual(ATHLETE_TABS.map(t => t.key), ["overview", "program", "calendar", "progress", "notes"]);
   for (const t of ATHLETE_TABS) {
     assert.ok(t.label && t.label.trim(), `the ${t.key} tab has no label`);
   }
@@ -62,6 +63,7 @@ test("there are four tabs and they are the four agreed", () => {
 test("every tab has something behind it", () => {
   // A tab with no panel is a button that appears to do nothing.
   for (const t of ATHLETE_TABS) {
+    if (t.key === "calendar") { assert.ok(page.includes('{tab === "calendar" && (\n          <CalendarViewPage')); continue; }
     assert.ok(panels[t.key], `nothing is rendered for the "${t.key}" tab`);
     assert.ok(panels[t.key].length > 200, `the "${t.key}" tab's panel is suspiciously empty`);
   }
