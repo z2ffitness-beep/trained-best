@@ -25,7 +25,7 @@ const H = await load(APP, [
   { name: "newAdjustId", kind: "const" },
   "storedPhasesValid", "fitPhasesToWeeks", "bakeGeneratedProgression", "skipExerciseInRange",
   "limitNewExerciseToRange", "limitNewExerciseToSpans", "programForAI", "applyAdjustOps", "validateAdjustedProgram",
-  "adjustDiff", "formatWeekList", "buildAdjustMessages", { name: "todayISO", kind: "const" }, { name: "toLocalISO", kind: "const" },
+  "adjustDiff", "formatWeekList", "buildAdjustMessages", "addDaysISO", { name: "todayISO", kind: "const" }, { name: "toLocalISO", kind: "const" },
   "buildProgramPlan", "prescribeForWeek", "weekWithinPhase", "applyPhaseIntent", "applyProgression", "applyDeload", "applyStartRamp", "conditioningRestFloor", "parseRestSeconds", { name: "START_LEVELS", kind: "const" },
   "programHasWeeklyPlan", "dayHasWeeklyPlan", "programBlocks", "authoredBlocks", "authoredBlockStarts", "authoredBlocksLookReal",
   "weekEntryFor", "resolveExerciseForWeek", "resolveDayForWeek", "weekKeys", "resolvedFields", "tidyByWeek",
@@ -294,6 +294,16 @@ test("the AI is told today's date and the start date", () => {
   const last = msgs.at(-1).content;
   assert.match(last, /^Today is \w+day \d{4}-\d{2}-\d{2}\./);
   assert.match(last, /"startsOn":"2026-12-01"/);
+});
+
+test("a quick failure is tried once more, a plain-words reply is shown, and the reason is given (9 Dec)", async () => {
+  const fs = await import("node:fs");
+  const src = fs.readFileSync(APP, "utf8");
+  assert.ok(src.includes("await new Promise(r => setTimeout(r, 2500));\n        raw = await ask();"));
+  assert.ok(src.includes("catch { parsed = { reply: String(raw || \"\")"));
+  assert.ok(src.includes("(${String(err.message).slice(0, 160)})"));
+  const msgs = H.buildAdjustMessages([], { ...written(), startedOn: "2026-12-14", weeks: 16 }, LIB, "it lasts 16 weeks");
+  assert.match(msgs.at(-1).content, /"endsOn":"2027-04-04"/);
 });
 
 test("the tab bar follows the screen's real bottom, and failures stay in the chat (8 Dec)", async () => {

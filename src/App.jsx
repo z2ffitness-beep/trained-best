@@ -4331,7 +4331,7 @@ function dismissReminder(key) {
 // rather than a "nothing today" object so every caller can treat it as a
 // simple presence check.
 function dueSessionReminder(program, logs, todayStr = todayISO()) {
-  const day = (program?.days || []).find(d => isDayScheduledOn(d, todayStr));
+  const day = (program?.days || []).find(d => isDayScheduledOn(d, todayStr, program));
   if (!day) return null;
   // Already trained today: a reminder to do the thing you just did reads as
   // the app not paying attention.
@@ -5629,7 +5629,9 @@ function planForWeek({ program, weekStart, logs = [], moves = [], pausedDayKey =
     // Sessions that belong to this date by the programme, minus any that
     // have been moved off it.
     for (const day of days) {
-      if (!isDayScheduledOn(day, date)) continue;
+      // The days before the start stay, as upcoming (a program started on
+      // signup day still shows that week); after the last week, nothing.
+      if (!isDayScheduledOn(day, date) || programPastEnd(program, date)) continue;
       const move = moveFor(moves, day.name, date);
       if (move) {
         sessions.push({
@@ -7478,7 +7480,28 @@ function weekChanges(day, week) {
   return out;
 }
 
-function isDayScheduledOn(day, ds) {
+// Isaiah, 9 Dec: "it starts next Monday and lasts 16 weeks and doesn't go any
+// further". Weekdays used to repeat for ever, before the start and after the
+// end, so the calendar ran on past week 16. Given the program, a date outside
+// its weeks has nothing on it. Without a start date there are no edges.
+function programLastDay(program) {
+  const start = program?.startedOn || program?.started_on;
+  const weeks = Math.round(Number(program?.weeks) || 0);
+  if (!start || weeks < 1) return null;
+  return addDaysISO(String(start).slice(0, 10), weeks * 7 - 1);
+}
+function programPastEnd(program, ds) {
+  const last = programLastDay(program);
+  return !!(last && ds && ds > last);
+}
+function programRunsOn(program, ds) {
+  const start = program?.startedOn || program?.started_on;
+  if (!start || !ds) return true;
+  return ds >= String(start).slice(0, 10) && !programPastEnd(program, ds);
+}
+
+function isDayScheduledOn(day, ds, program = null) {
+  if (program && !programRunsOn(program, ds)) return false;
   if (!day?.weekday) return false;
   const wd = WEEKDAY_ORDER[(new Date(ds + "T00:00:00").getDay() + 6) % 7];
   if (wd !== day.weekday) return false;
@@ -13513,7 +13536,7 @@ function coachAttention(state, todayStr = todayISO()) {
 
     // Today. Not a problem, and on the list so the coach can see the day at
     // a glance rather than to be chased.
-    const todayDay = (program.days || []).find(d => isDayScheduledOn(d, todayStr));
+    const todayDay = (program.days || []).find(d => isDayScheduledOn(d, todayStr, program));
     if (todayDay) {
       const done = logs.some(l => l?.date === todayStr);
       push(done ? "trained_today" : "due_today",
@@ -13582,7 +13605,7 @@ function CoachTodayPanel({ state, nav }) {
 
   const rows = state.athletes.map(a => {
     const program = state.programs.find(p => p.id === a.program);
-    const day = (program?.days || []).find(d => isDayScheduledOn(d, today));
+    const day = (program?.days || []).find(d => isDayScheduledOn(d, today, program));
     if (!day) return null;
     const log = (a.workoutLogs || []).find(l => l?.date === today);
     return {
@@ -15642,7 +15665,7 @@ function CoachAthleteDetail({ state, setState, nav, athleteId, myUserId }) {
         {/* In the room with them (17 Nov): run today's session on this phone. */}
         {program && (() => {
           const today = todayISO();
-          const todays = (program.days || []).find(d => isDayScheduledOn(d, today));
+          const todays = (program.days || []).find(d => isDayScheduledOn(d, today, program));
           const done = todays ? loggedToday(athlete, todays.name, today) : null;
           return (
             <div className="mb-3">
@@ -19111,7 +19134,7 @@ function CoachProfile({ state, setState, nav }) {
                   // Only the day actually scheduled for today counts as a
                   // session — this used to read days[0] and treat every athlete
                   // as having a session every day of the week.
-                  const todaysDay = (prog?.days || []).find(d => isDayScheduledOn(d, today));
+                  const todaysDay = (prog?.days || []).find(d => isDayScheduledOn(d, today, prog));
                   const hasSession = !!todaysDay;
                   // Each athlete's own check-in, loaded from the database. This
                   // was `confirmedToday` — the COACH's personal check-in state,
@@ -19365,7 +19388,7 @@ function AthleteDashboard({ state, setState, nav, isCoach, onSwitchMode }) {
   // weekday each day is pinned to.
   const todayDay = useMemo(() => {
     const days = myProgram?.days || [];
-    return days.find(d => isDayScheduledOn(d, todayISO())) || null;
+    return days.find(d => isDayScheduledOn(d, todayISO(), myProgram)) || null;
   }, [myProgram]);
   const hour = new Date().getHours();
   const greeting = hour < 12 ? "Good morning" : hour < 18 ? "Good afternoon" : "Good evening";
@@ -22962,7 +22985,7 @@ function nextScheduledSession(program, fromIso = todayISO(), lookAhead = 21) {
     const d = new Date(start);
     d.setDate(d.getDate() + i);
     const iso = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
-    const day = (program?.days || []).find(x => isDayScheduledOn(x, iso));
+    const day = (program?.days || []).find(x => isDayScheduledOn(x, iso, program));
     if (day) return { day, date: d, iso, inDays: i };
   }
   return null;
@@ -22975,7 +22998,7 @@ function upcomingSessions(program, moves, fromIso = todayISO(), lookAhead = 21) 
   for (let i = 1; i <= lookAhead; i++) {
     const iso = shiftDays(fromIso, i);
     for (const day of program?.days || []) {
-      if (isDayScheduledOn(day, iso) && !moveFor(moves, day.name, iso)) out.push({ day, iso, inDays: i });
+      if (isDayScheduledOn(day, iso, program) && !moveFor(moves, day.name, iso)) out.push({ day, iso, inDays: i });
     }
   }
   return out;
@@ -22986,7 +23009,7 @@ function upcomingSessions(program, moves, fromIso = todayISO(), lookAhead = 21) 
 // missed in the last fortnight, and the next two weeks, each with its date.
 function sessionChoices({ program, logs, moves, today = todayISO(), currentDayName = null }) {
   const days = program?.days || [];
-  const todays = days.filter(d => isDayScheduledOn(d, today) && !moveFor(moves, d.name, today))
+  const todays = days.filter(d => isDayScheduledOn(d, today, program) && !moveFor(moves, d.name, today))
     .map(day => ({ day, iso: today, when: "today" }));
   const pulledIn = (moves || []).filter(m => m?.kind === "pull" && m?.toDate === today)
     .map(m => ({ day: days.find(d => d.name === m.programDay), iso: m.fromDate, when: "today" }))
@@ -23014,7 +23037,7 @@ function sessionForToday(program, moves, logs, todayIso = todayISO()) {
     && !(logs || []).some(l => l?.date === todayIso && l?.programDay === m.programDay));
   const pulled = pull ? days.find(d => d.name === pull.programDay) : null;
   if (pulled) return pulled;
-  return days.find(d => isDayScheduledOn(d, todayIso) && !moveFor(moves, d.name, todayIso)) || null;
+  return days.find(d => isDayScheduledOn(d, todayIso, program) && !moveFor(moves, d.name, todayIso)) || null;
 }
 
 const longDate = (iso) => new Date(`${iso}T12:00:00`).toLocaleDateString("en-US", { weekday: "long", month: "long", day: "numeric" });
@@ -23284,7 +23307,7 @@ function Workout({ state, setState, nav, dayId, onExit = null, coachFor = null }
     if (!days.length) return undefined;
     return days.find(d => d.id === dayOverride)
       || days.find(d => d.id === dayId)
-      || days.find(d => isDayScheduledOn(d, todayISO()))
+      || days.find(d => isDayScheduledOn(d, todayISO(), myProgram))
       || days[0];
   }, [myProgram, dayId, dayOverride]);
   const exById = id => state.exercises.find(e => e.id === id);
@@ -23301,7 +23324,7 @@ function Workout({ state, setState, nav, dayId, onExit = null, coachFor = null }
   // on the calendar at all, so logging it would produce a record the athlete
   // can't find again and the coach can't interpret.
   const dayIsScheduled = !!day?.weekday;
-  const isToday = day ? isDayScheduledOn(day, todayISO()) : false;
+  const isToday = day ? isDayScheduledOn(day, todayISO(), myProgram) : false;
 
   const [exIdx, setExIdx] = useState(0);
   const [setChecks, setSetChecks] = useState({});
@@ -26287,7 +26310,7 @@ function ProgramEndCard({ program, state, setState, nav, today }) {
       <p className="text-[13.5px] mb-3" style={{ color: C.sub }}>
         {end.ended
           ? (coached
-              ? `Nice work. Until ${coachFirst} sends your next one, keep repeating your final week.`
+              ? `Nice work. ${coachFirst} will send your next one. Message them if you want to keep training until then.`
               : "Nice work. Build your next one: it starts from your answers and what you've logged.")
           : (coached
               ? `${coachFirst} will set up what's next. Finish strong.`
@@ -27950,6 +27973,9 @@ function programForAI(program, exercises, { withWeeks = true } = {}) {
     name: program?.name || "Program",
     weeks: total,
     startsOn: program?.startedOn || null,
+    // The last day of the last week. Nothing is scheduled before startsOn or
+    // after this (9 Dec).
+    endsOn: program?.startedOn ? addDaysISO(String(program.startedOn).slice(0, 10), total * 7 - 1) : null,
     phases: blocks.map(b => ({ name: b.name || `Phase ${b.index}`, startWeek: b.startWeek, endWeek: b.endWeek })),
     phasesNamedByCoach: storedPhasesValid(program?.phases, total),
     weeksWrittenOut: programHasWeeklyPlan(program),
@@ -28331,6 +28357,7 @@ How to work:
 - A rebuild or "a new program" is allowed: remove_day the old days and add_day the new ones, each with its exercises. Every day must end up with exercises.
 - "Do it again", "try again" or "go" means: do their last request from this conversation that wasn't done.
 - Today's date is given with each request; use it for "tomorrow", "next Monday" and the like.
+- The program runs exactly "weeks" weeks, from "startsOn" to "endsOn", and nothing is scheduled before or after. To make it longer or shorter use add_weeks or remove_weeks; to move it use set_start. If they say how long it lasts or when it starts and the program already matches, change nothing and say so, with the dates.
 - If they ask a question rather than for a change, answer it in "reply" (up to five short sentences) with "ops": [].`;
 
 // Added to the above for a client whose program belongs to their coach.
@@ -28766,14 +28793,29 @@ function AdjustChat({ state, setState, program, authorId, onClose, compact = fal
     const before = programRef.current;
     try {
       store(userMsg).then(saved => setMessages(m => m.map(x => (x.id === userMsg.id ? saved : x))));
-      const raw = await callAI({
+      const ask = () => callAI({
         system: readOnly ? ADJUST_SYSTEM + ADJUST_READ_ONLY : ADJUST_SYSTEM,
         messages: buildAdjustMessages(messages, before, state.exercises, text),
         // A whole new program is a lot of operations; 8000 cut one off
         // mid-reply (Isaiah, 8 Dec) and nothing came back at all.
         maxTokens: 20000,
       });
-      const parsed = parseAIJson(raw);
+      // Isaiah, 9 Dec: two requests failed within seconds, then "try again"
+      // failed the same way. A quick failure is the service being busy or a
+      // blip, not the request: try once more by itself before giving up.
+      let raw;
+      try { raw = await ask(); }
+      catch (first) {
+        if (/sign|timed out|too long|offline|expired/i.test(first?.message || "")) throw first;
+        await new Promise(r => setTimeout(r, 2500));
+        raw = await ask();
+      }
+      // A reply in plain words instead of the JSON (a question answered, or
+      // a model that forgot the format) is still an answer: show it, change
+      // nothing.
+      let parsed;
+      try { parsed = parseAIJson(raw); }
+      catch { parsed = { reply: String(raw || "").replace(/```[a-z]*|```/g, "").trim().slice(0, 1500), ops: [] }; }
       // Asking only: whatever comes back, nothing is changed.
       const ops = !readOnly && Array.isArray(parsed?.ops) ? parsed.ops : [];
       let reply = String(parsed?.reply || "").trim() || (ops.length ? "Done." : "Can you say a bit more about what to change?");
@@ -28816,7 +28858,7 @@ function AdjustChat({ state, setState, program, authorId, onClose, compact = fal
       // Kept in the conversation, so "try again" has something to go on
       // (8 Dec: after a silent failure the AI said there was nothing to redo).
       const failMsg = { id: newAdjustId("m"), role: "assistant",
-        text: `I couldn't finish that one, so nothing was changed. Say "try again" and I'll redo it.${/time|abort/i.test(err?.message || "") ? " It took too long, so a smaller step at a time may work better." : ""}` };
+        text: `I couldn't finish that one, so nothing was changed. Say "try again" and I'll redo it.${/time|abort/i.test(err?.message || "") ? " It took too long, so a smaller step at a time may work better." : ""}${err?.message ? ` (${String(err.message).slice(0, 160)})` : ""}` };
       setMessages(m => [...m, failMsg]);
       store(failMsg).then(saved => setMessages(m => m.map(x => (x.id === failMsg.id ? saved : x))));
     }
@@ -29283,7 +29325,7 @@ function calendarSessionOn(program, moves, ds) {
     if (d) return { day: d, move: arriving.fromDate === ds ? null : arriving, added: arriving.fromDate === ds, skipped: false };
   }
   for (const d of days) {
-    if (!isDayScheduledOn(d, ds)) continue;
+    if (!isDayScheduledOn(d, ds, program)) continue;
     const mv = moveFor(moves, d.name, ds);
     if (!mv) return { day: d, move: null, added: false, skipped: false };
     if (mv.kind === "skip" || !mv.toDate) return { day: d, move: null, added: false, skipped: true };

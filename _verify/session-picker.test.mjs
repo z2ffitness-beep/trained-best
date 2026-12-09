@@ -12,7 +12,7 @@ const APP = path.join(here, "..", "src", "App.jsx");
 const src = fs.readFileSync(APP, "utf8");
 const H = await load(APP, [
   { name: "WEEKDAY_ORDER", kind: "const" }, { name: "toLocalISO", kind: "const" },
-  "weekStartFor", "shiftDays", "skipRangeEnd", "isDateInSkipRange", "isDayScheduledOn",
+  "weekStartFor", "shiftDays", "skipRangeEnd", "isDateInSkipRange", "isDayScheduledOn", "programRunsOn", "programPastEnd", "programLastDay", "addDaysISO",
   "sessionKey", "sessionIdentity", { name: "PLAN_STATUS", kind: "const" },
   "moveFor", "logFor", "planForWeek", "missedSessions", "pullToUndo", "isTickedOffLog",
   { name: "COUNTS_THRESHOLD", kind: "const" }, "sessionCounts", "logCounts",

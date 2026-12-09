@@ -23,7 +23,7 @@ const H = await load(APP, [
   { name: "WEEKDAY_ORDER", kind: "const" },
   { name: "toLocalISO", kind: "const" },
   "weekStartFor", "shiftDays",
-  "skipRangeEnd", "isDateInSkipRange", "isDayScheduledOn",
+  "skipRangeEnd", "isDateInSkipRange", "isDayScheduledOn", "programRunsOn", "programPastEnd", "programLastDay", "addDaysISO",
   "sessionKey", "sessionIdentity",
   { name: "PLAN_STATUS", kind: "const" },
   "moveFor", "logFor", "planForWeek", "weekProgress", "missedSessions",

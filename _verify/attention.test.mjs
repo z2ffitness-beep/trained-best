@@ -32,7 +32,7 @@ const { coachAttention, attentionNeeded, QUIET_DAYS, addDaysISO, isDayScheduledO
   { name: "todayISO", kind: "const" },
   "daysBetweenISO", "addDaysISO",
   "weekStartFor", "shiftDays",
-  "skipRangeEnd", "isDateInSkipRange", "isDayScheduledOn",
+  "skipRangeEnd", "isDateInSkipRange", "isDayScheduledOn", "programRunsOn", "programPastEnd", "programLastDay",
   "sessionKey", "sessionIdentity",
   { name: "PLAN_STATUS", kind: "const" },
   "moveFor", "logFor", "planForWeek", "missedSessions",

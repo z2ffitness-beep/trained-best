@@ -8,7 +8,7 @@ import { load, readSource } from "./extract.mjs";
 const here = path.dirname(fileURLToPath(import.meta.url));
 const APP = path.join(here, "..", "src", "App.jsx");
 const src = readSource(APP);
-const H = await load(APP, [{ name: "WEEKDAY_ORDER", kind: "const" }, "isDayScheduledOn", "isDateInSkipRange", "skipRangeEnd", "endDateFromWeeks", "moveFor", "calendarSessionOn"]);
+const H = await load(APP, [{ name: "WEEKDAY_ORDER", kind: "const" }, "isDayScheduledOn", "isDateInSkipRange", "skipRangeEnd", "endDateFromWeeks", "moveFor", "calendarSessionOn", "programRunsOn", "programPastEnd", "programLastDay", "addDaysISO"]);
 let passed = 0; const tests = []; const test = (n, f) => tests.push([n, f]);
 
 const prog = { days: [
@@ -36,6 +36,15 @@ test("a session moved from Monday to Thursday shows on Thursday, not Monday", ()
   assert.equal(H.calendarSessionOn(prog, moves, "2026-12-17").day.id, "d1");
   assert.equal(H.calendarSessionOn(prog, moves, "2026-12-14"), null);
 });
+test("nothing before the start or after the last week (Isaiah, 9 Dec)", () => {
+  const p16 = { ...prog, startedOn: "2026-12-14", weeks: 16 };
+  assert.equal(H.calendarSessionOn(p16, [], "2026-12-07"), null, "the Monday before it starts");
+  assert.equal(H.calendarSessionOn(p16, [], "2026-12-14").day.id, "d1", "week 1, day 1");
+  assert.equal(H.calendarSessionOn(p16, [], "2027-03-29").day.id, "d1", "the Monday of week 16");
+  assert.equal(H.calendarSessionOn(p16, [], "2027-04-05"), null, "the Monday after week 16");
+  assert.equal(H.programRunsOn({ weeks: 8 }, "2030-01-01"), true, "no start date, no edges");
+});
+
 test("the page: scrolling months, select and delete, add, edit, build new, start a program", () => {
   assert.ok(src.includes("new IntersectionObserver("));
   assert.ok(src.includes("Earlier months"));
