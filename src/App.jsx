@@ -6409,9 +6409,12 @@ function Modal({ open, onClose, title, children, wide }) {
   if (!open) return null;
   return (
     <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center"
-      style={{ background: "rgba(2,4,10,.7)", backdropFilter: "blur(6px)" }} onClick={onClose}>
+      // Room for the AI panel when it is open (9 Dec): a sheet sits above it on
+      // a phone and beside it on a computer, so what is being changed stays
+      // in view while the change is asked for.
+      style={{ background: "rgba(2,4,10,.7)", backdropFilter: "blur(6px)", paddingBottom: "var(--ai-pad-bottom, 0px)", paddingRight: "var(--ai-pad-right, 0px)" }} onClick={onClose}>
       <div onClick={e => e.stopPropagation()}
-        className={`w-full ${wide ? "sm:max-w-lg" : "sm:max-w-md"} max-h-[88vh] max-h-[88dvh] flex flex-col`}
+        className={`w-full ${wide ? "sm:max-w-lg" : "sm:max-w-md"} flex flex-col`}
         // On a phone this is a sheet rising from the bottom edge, so its last
         // button would sit under the iPhone home indicator without the inset.
         // dvh rather than vh: iOS counts the collapsing toolbar in vh, which
@@ -6427,6 +6430,7 @@ function Modal({ open, onClose, title, children, wide }) {
           maxWidth: wideScreen ? (wide ? 640 : 560) : undefined,
           boxShadow: wideScreen ? "0 30px 80px rgba(0,0,0,.55)" : "0 -20px 60px rgba(0,0,0,.5)",
           paddingBottom: "env(safe-area-inset-bottom)",
+          maxHeight: "calc(88dvh - var(--ai-pad-bottom, 0px) * 0.88)",
         }}>
         <div className="flex items-center justify-between px-5 py-4 shrink-0" style={{ borderBottom: `1px solid ${C.border}` }}>
           <h3 style={{ fontFamily: DISPLAY, fontSize: 19, fontWeight: 700, letterSpacing: "-.02em", color: C.text }}>{title}</h3>
@@ -28691,6 +28695,8 @@ function ChangeCard({ changes, canUndo, undoHint, onUndo, busy }) {
 // own, and a picker switches between them. A client with a coach can ask
 // about their program but not change it, as everywhere else in the app.
 // Not mid-workout, and not over a message box's Send button.
+const AI_HALF_HEIGHT = "46dvh";
+const AI_PANEL_WIDTH = 420;
 const ASSISTANT_HIDDEN_ON = new Set(["athlete-workout", "coach-session", "coach-messages", "athlete-ai"]);
 
 function assistantOptions(state, isCoach) {
@@ -28709,12 +28715,41 @@ function assistantOptions(state, isCoach) {
 function AIAssistant({ state, setState, view, navParam, isCoach, userId }) {
   const [open, setOpen] = useState(false);
   const [pick, setPick] = useState(null);
+  // Isaiah, 9 Dec: "If I can't see it, how can I adjust it?" The chat covered
+  // the program. On a phone it now takes the lower half and the program stays
+  // in view above it, scrolling as usual; a handle gives the chat the whole
+  // screen and back. On a computer it sits beside the page. Pages and sheets
+  // make room for it through two CSS variables.
+  const [tall, setTall] = useState(false);
   const wide = useIsWide();
+  useEffect(() => {
+    const root = document.documentElement;
+    const body = document.body;
+    if (!open) {
+      root.style.removeProperty("--ai-pad-bottom");
+      root.style.removeProperty("--ai-pad-right");
+      body.style.paddingBottom = "";
+      body.style.paddingRight = "";
+      return undefined;
+    }
+    const bottom = wide ? "0px" : (tall ? "100dvh" : AI_HALF_HEIGHT);
+    const right = wide ? `${AI_PANEL_WIDTH}px` : "0px";
+    root.style.setProperty("--ai-pad-bottom", bottom);
+    root.style.setProperty("--ai-pad-right", right);
+    body.style.paddingBottom = wide ? "" : bottom;
+    body.style.paddingRight = wide ? right : "";
+    return () => {
+      root.style.removeProperty("--ai-pad-bottom");
+      root.style.removeProperty("--ai-pad-right");
+      body.style.paddingBottom = "";
+      body.style.paddingRight = "";
+    };
+  }, [open, tall, wide]);
   if (!userId || ASSISTANT_HIDDEN_ON.has(view)) return null;
   const options = assistantOptions(state, isCoach);
   const fromScreen = view === "coach-athlete-detail" && options.some(o => o.key === navParam) ? navParam : null;
   const current = options.find(o => o.key === (pick || fromScreen)) || options[0] || null;
-  const close = () => { setOpen(false); setPick(null); };
+  const close = () => { setOpen(false); setPick(null); setTall(false); };
 
   const button = (
     <button type="button" onClick={() => setOpen(true)} aria-label="Ask the AI"
@@ -28767,16 +28802,23 @@ function AIAssistant({ state, setState, view, navParam, isCoach, userId }) {
   );
 
   return (
-    <>
-      <div className="fixed inset-0 z-[55]" style={{ background: "rgba(0,0,0,.45)" }} onClick={close} />
-      <div role="dialog" aria-modal="true" aria-label="AI"
-        className="fixed z-[56] flex flex-col overflow-hidden"
-        style={wide
-          ? { top: 0, right: 0, bottom: 0, width: 420, background: C.panel, borderLeft: `1px solid ${C.border}`, boxShadow: "-12px 0 40px rgba(0,0,0,.35)" }
-          : { left: 0, right: 0, bottom: 0, top: "max(env(safe-area-inset-top), 44px)", background: C.panel, borderRadius: "20px 20px 0 0" }}>
-        {body}
-      </div>
-    </>
+    <div role="dialog" aria-label="AI"
+      className="fixed z-[56] flex flex-col overflow-hidden"
+      style={wide
+        ? { top: 0, right: 0, bottom: 0, width: AI_PANEL_WIDTH, background: C.panel, borderLeft: `1px solid ${C.border}`, boxShadow: "-12px 0 40px rgba(0,0,0,.35)" }
+        : { left: 0, right: 0, bottom: 0, height: tall ? "calc(100dvh - max(env(safe-area-inset-top), 44px))" : AI_HALF_HEIGHT,
+            background: C.panel, borderRadius: "20px 20px 0 0", borderTop: `1px solid ${C.border}`, boxShadow: "0 -16px 40px rgba(0,0,0,.35)" }}>
+      {!wide && (
+        <button type="button" onClick={() => setTall(t => !t)} aria-label={tall ? "Show the program" : "Make the chat bigger"}
+          className="shrink-0 w-full flex flex-col items-center pt-2 pb-1">
+          <span className="block w-10 h-1.5 rounded-full" style={{ background: C.border }} />
+          <span className="text-[11px] font-semibold mt-1 flex items-center gap-1" style={{ color: C.faint }}>
+            {tall ? <><ChevronDown size={12} /> Show the program</> : <><ChevronUp size={12} /> Bigger chat</>}
+          </span>
+        </button>
+      )}
+      {body}
+    </div>
   );
 }
 

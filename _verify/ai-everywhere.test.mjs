@@ -38,6 +38,14 @@ test("the AI button sits above a day's session sheet, and a workout has a Back a
   assert.ok(src.includes("navHistory.current = [...navHistory.current.slice(-30), { view, param: navParam }];"));
 });
 
+test("the program stays in view while the AI is open (9 Dec)", () => {
+  assert.ok(!src.includes('<div className="fixed inset-0 z-[55]" style={{ background: "rgba(0,0,0,.45)" }} onClick={close} />'), "no dark cover over the page");
+  assert.ok(src.includes(`const AI_HALF_HEIGHT = "46dvh";`));
+  assert.ok(src.includes('root.style.setProperty("--ai-pad-bottom", bottom);'));
+  assert.ok(src.includes('maxHeight: "calc(88dvh - var(--ai-pad-bottom, 0px) * 0.88)",'), "a day's sheet sits above the panel");
+  assert.ok(src.includes('{tall ? <><ChevronDown size={12} /> Show the program</> : <><ChevronUp size={12} /> Bigger chat</>}'));
+});
+
 for (const [name, fn] of tests) {
   try { await fn(); passed++; } catch (err) { console.error(`FAIL  ${name}\n      ${err.message}`); process.exitCode = 1; }
 }
