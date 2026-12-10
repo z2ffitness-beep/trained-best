@@ -28088,6 +28088,12 @@ function applyAdjustOps(program, ops, { exercises = [] } = {}) {
     }
     return (merged.length === 1 && merged[0][0] === 1 && merged[0][1] === total()) ? null : merged;
   };
+  // An exercise added earlier in the same request can be named again by the
+  // id the AI gave it (9 Dec: "cond-mon" and "exmon1" failed whole requests
+  // that added a day, then set its exercise up). One id added to several
+  // days stands for every one of them.
+  const added = new Map();
+  const expandIds = (ids) => ids.flatMap(id => added.get(id) || [id]);
   const findEx = (id) => {
     for (const d of p.days || []) {
       const i = (d.exercises || []).findIndex(x => x.id === id);
@@ -28112,7 +28118,7 @@ function applyAdjustOps(program, ops, { exercises = [] } = {}) {
     if (!op || typeof op !== "object") throw new Error("The AI sent a change it couldn't describe.");
     switch (op.op) {
       case "update_exercises": {
-        const ids = Array.isArray(op.exercises) ? op.exercises : [];
+        const ids = expandIds(Array.isArray(op.exercises) ? op.exercises : []);
         if (!ids.length) throw new Error("A change named no exercises.");
         const set = op.set || {};
         const sp = span(op.weeks);
@@ -28150,7 +28156,7 @@ function applyAdjustOps(program, ops, { exercises = [] } = {}) {
         break;
       }
       case "remove_exercises": {
-        const ids = Array.isArray(op.exercises) ? op.exercises : [];
+        const ids = expandIds(Array.isArray(op.exercises) ? op.exercises : []);
         if (!ids.length) throw new Error("A removal named no exercises.");
         const sp = span(op.weeks);
         for (const id of ids) {
@@ -28170,18 +28176,25 @@ function applyAdjustOps(program, ops, { exercises = [] } = {}) {
         const ph = section(spec.section) || "compound";
         const e = resolveName(spec.name, ph);
         const sp = span(op.weeks);
+        const wanted = String(op.id || spec.id || "").trim();
+        const taken = new Set((p.days || []).flatMap(d => (d.exercises || []).map(y => y.id)));
+        const made = [];
         for (const dayId of dayIds) {
           const d = findDay(dayId);
+          let rowId = wanted && !taken.has(wanted) && !made.length ? wanted : newAdjustId("x");
+          made.push(rowId); taken.add(rowId);
           let x = {
-            id: newAdjustId("x"), exerciseId: e.id, phase: ph,
+            id: rowId, exerciseId: e.id, phase: ph,
             sets: spec.sets ?? 3, reps: spec.reps ?? "8", rpe: spec.rpe ?? null, rest: spec.rest ?? null,
             groupId: null, groupKind: null, groupRounds: null, byWeek: null,
             note: String(spec.note || "").trim() || null,
           };
           if (sp) x = limitNewExerciseToSpans(x, sp, total());
-          const at = op.after ? d.exercises.findIndex(y => y.id === op.after) : -1;
+          const afterIds = op.after ? expandIds([op.after]) : [];
+          const at = afterIds.length ? d.exercises.findIndex(y => afterIds.includes(y.id)) : -1;
           if (at >= 0) d.exercises.splice(at + 1, 0, x); else d.exercises.push(x);
         }
+        if (wanted) added.set(wanted, made);
         break;
       }
       case "set_phases": {
@@ -28375,7 +28388,7 @@ Operations:
 {"op":"update_exercises","exercises":[exercise ids],"set":{"sets":3,"reps":"5","rpe":7,"rest":"90s","name":"new exercise name to swap to","section":"compound","note":"cue text"},"weeks":[5,8]}
   Only include the fields that change. "note" applies to every week, so never combine it with "weeks".
 {"op":"remove_exercises","exercises":[exercise ids],"weeks":[5,8]}
-{"op":"add_exercise","days":[day ids],"exercise":{"name":"Nordic Curl","section":"hypertrophy","sets":3,"reps":"5","rpe":7,"rest":"90s","note":"optional"},"after":"optional exercise id to place it after","weeks":[1,6]}
+{"op":"add_exercise","id":"optional new id, to name it again later in the same ops","days":[day ids],"exercise":{"name":"Nordic Curl","section":"hypertrophy","sets":3,"reps":"5","rpe":7,"rest":"90s","note":"optional"},"after":"optional exercise id to place it after","weeks":[1,6]}
 {"op":"set_phases","phases":[{"name":"Foundation","startWeek":1,"endWeek":6},{"name":"Speed-Strength","startWeek":7,"endWeek":12}]}
   Phases must run from week 1 to the last week with no gaps or overlaps.
 {"op":"rename_program","name":"..."}

@@ -268,6 +268,21 @@ test("the newest request carries the program as it is now", () => {
   assert.match(last.content, /"name":"Back Squat"/);
 });
 
+test("an exercise added in the same request can be named again by its own id (9 Dec)", () => {
+  const ops = [
+    { op: "add_day", id: "mon", name: "Aerobic Conditioning A", weekday: "Monday" },
+    { op: "add_day", id: "wed", name: "Aerobic Conditioning B", weekday: "Wednesday" },
+    { op: "add_exercise", id: "cond", days: ["mon", "wed"], exercise: { name: "Bike Intervals", section: "aerobic", sets: 1, reps: "30 min" } },
+    { op: "update_exercises", exercises: ["cond"], set: { reps: "40 min" }, weeks: [2, 2] },
+  ];
+  const { program } = H.applyAdjustOps(written(), ops, { exercises: LIB });
+  const mon = program.days.find(d => d.id === "mon");
+  const wed = program.days.find(d => d.id === "wed");
+  assert.equal(mon.exercises.length, 1); assert.equal(wed.exercises.length, 1);
+  assert.equal(mon.exercises[0].id, "cond", "the first one keeps the AI's id");
+  assert.notEqual(wed.exercises[0].id, "cond", "the second gets its own");
+});
+
 test("a whole new program: every old day out, new ones in, and a new start date (Isaiah, 8 Dec)", () => {
   const ops = [
     { op: "remove_day", day: "d1" }, { op: "remove_day", day: "d2" },
