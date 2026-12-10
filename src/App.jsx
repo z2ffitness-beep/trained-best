@@ -28651,6 +28651,115 @@ async function saveWholeProgram(state, setState, updated, newExercises = [], sum
   return !error;
 }
 
+// Adjust with AI runs on the server (Isaiah, 10 Dec: "If I put in the
+// request, the change needs to be made under all circumstances"). The phone
+// sends the request to /api/adjust and gets back the request row and a
+// "working on it" reply row; the server fills that row in when the change is
+// made and saved, whether or not anything is still open. The phone keeps a
+// list of rows it is waiting on, so whichever screen is open picks the result
+// up, refreshes the program and says it is done.
+const AI_PENDING_KEY = "tb_ai_pending";
+const AI_PENDING_STALE_MS = 7 * 60_000;
+function readAiPending() {
+  try { const v = JSON.parse(localStorage.getItem(AI_PENDING_KEY) || "[]"); return Array.isArray(v) ? v : []; } catch { return []; }
+}
+function writeAiPending(list) {
+  try { localStorage.setItem(AI_PENDING_KEY, JSON.stringify(list.slice(-20))); } catch { /* storage blocked */ }
+}
+function isAiPending(changes) { return !!changes?.pending; }
+
+async function requestAdjustOnServer(programId, request) {
+  const { data: { session } } = await supabase.auth.getSession();
+  if (!session?.access_token) throw new Error("You need to be signed in to use AI features.");
+  let r;
+  try {
+    r = await fetch(apiUrl("/api/adjust"), {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${session.access_token}` },
+      body: JSON.stringify({ programId, request }),
+    });
+  } catch { throw new Error("You look offline. Nothing was sent; try again when you're connected."); }
+  let body = null;
+  try { body = await r.json(); } catch { /* not JSON */ }
+  if (r.status !== 202) throw new Error(body?.error || `Couldn't start that (${r.status}).`);
+  writeAiPending([...readAiPending(), { id: body.pending.id, programId, at: Date.now() }]);
+  window.dispatchEvent(new Event("tb-ai-pending"));
+  return body;
+}
+
+// The program as saved, put back into the app.
+async function reloadProgramIntoState(programId, setState) {
+  const { data, error } = await supabase.from("programs").select("id, name, weeks, phases, days, started_on").eq("id", programId).single();
+  if (error || !data) return false;
+  setState(s => {
+    const { days, newExercises } = buildDaysWithExerciseIds(data.days, s);
+    const fresh = (p) => ({ ...p, name: data.name, weeks: data.weeks, phases: data.phases || null, startedOn: data.started_on || p.startedOn || null, days });
+    return {
+      ...s,
+      exercises: newExercises.length ? [...(s.exercises || []), ...newExercises] : s.exercises,
+      programs: (s.programs || []).map(p => (p.id === programId ? fresh(p) : p)),
+      me: s.me?.customProgram?.id === programId ? { ...s.me, customProgram: fresh(s.me.customProgram) } : s.me,
+    };
+  });
+  return true;
+}
+
+// Anywhere in the app: picks up AI changes that finished, refreshes those
+// programs and says so for a few seconds.
+function AdjustFollowUp({ setState, userId }) {
+  const [done, setDone] = useState(null);
+  useEffect(() => {
+    if (!userId) return undefined;
+    let live = true;
+    let timer = null;
+    const check = async () => {
+      const list = readAiPending();
+      if (!list.length) return;
+      const { data } = await supabase.from(ADJUST_TABLE).select("id, program_id, content, changes").in("id", list.map(x => x.id));
+      if (!live) return;
+      const rows = new Map((data || []).map(r => [r.id, r]));
+      const keep = [];
+      for (const item of list) {
+        const r = rows.get(item.id);
+        if (r && isAiPending(r.changes) && Date.now() - item.at < AI_PENDING_STALE_MS) { keep.push(item); continue; }
+        if (r && !isAiPending(r.changes)) {
+          if (r.changes && !r.changes.undone) await reloadProgramIntoState(r.program_id, setState);
+          window.dispatchEvent(new CustomEvent("tb-ai-done", { detail: r }));
+          if (live) setDone(r);
+        }
+      }
+      writeAiPending(keep);
+    };
+    const tick = () => { check().finally(() => { if (live) timer = setTimeout(tick, readAiPending().length ? 2500 : 15000); }); };
+    tick();
+    const onShow = () => { if (document.visibilityState === "visible") check(); };
+    // A new request: start looking now, not at the next idle check.
+    const onNew = () => { clearTimeout(timer); timer = setTimeout(tick, 2500); };
+    document.addEventListener("visibilitychange", onShow);
+    window.addEventListener("tb-ai-pending", onNew);
+    return () => { live = false; clearTimeout(timer); document.removeEventListener("visibilitychange", onShow); window.removeEventListener("tb-ai-pending", onNew); };
+  }, [userId]);
+  useEffect(() => {
+    if (!done) return undefined;
+    const t = setTimeout(() => setDone(null), 6000);
+    return () => clearTimeout(t);
+  }, [done]);
+  if (!done) return null;
+  const changed = !!done.changes?.workouts || !!(done.changes?.other || []).length;
+  return (
+    <div className="fixed left-1/2 -translate-x-1/2 z-[57] px-4 w-full max-w-md" style={{ top: "max(env(safe-area-inset-top), 12px)" }}>
+      <div className="rounded-2xl px-4 py-3 flex items-start gap-3" role="status"
+        style={{ background: C.panel, border: `1px solid ${changed ? C.olive : C.border}`, boxShadow: "0 10px 30px rgba(0,0,0,.35)" }}>
+        <Sparkles size={17} className="shrink-0 mt-0.5" style={{ color: changed ? C.olive : C.blue }} />
+        <div className="min-w-0 text-[13px]" style={{ color: C.text }}>
+          <div className="font-semibold">{changed ? "AI change made" : "AI replied"}</div>
+          <div className="truncate" style={{ color: C.sub }}>{String(done.content || "").split("\n")[0]}</div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 // The chat is kept per program and per person, so the coach comes back to the
 // same conversation. If the table isn't there yet (migration 011), the chat
 // still works for this visit and simply isn't kept.
@@ -28668,7 +28777,7 @@ function ChangeCard({ changes, canUndo, undoHint, onUndo, busy }) {
   // One tap took back a 72-workout change on Rasaam's program (9 Dec). Undo
   // now asks first.
   const [confirmUndo, setConfirmUndo] = useState(false);
-  if (!changes) return null;
+  if (!changes || changes.pending) return null;
   const { rows = [], other = [], workouts = 0, undone } = changes;
   return (
     <div className="rounded-xl mt-2" style={{ background: C.bg, border: `1px solid ${undone ? C.border : C.blue + "55"}` }}>
@@ -28891,12 +29000,57 @@ function AdjustChat({ state, setState, program, authorId, onClose, compact = fal
 
   // Only the newest change that hasn't been undone can be undone, so an
   // older Undo never quietly throws away the changes made after it.
-  const latestUndoable = [...messages].reverse().find(m => m.changes && !m.changes.undone && m.changes.workouts + (m.changes.other || []).length > 0);
+  const latestUndoable = [...messages].reverse().find(m => m.changes && !m.changes.pending && !m.changes.undone && m.changes.workouts + (m.changes.other || []).length > 0);
+  const waiting = messages.some(m => isAiPending(m.changes) && Date.now() - new Date(m.createdAt || Date.now()).getTime() < AI_PENDING_STALE_MS);
+
+  // A finished server change, picked up by AdjustFollowUp or by this chat.
+  useEffect(() => {
+    const onDone = (e) => {
+      const r = e.detail;
+      if (r?.program_id !== program?.id) return;
+      setMessages(m => m.map(x => (x.id === r.id ? { ...x, text: r.content, changes: r.changes || null } : x)));
+    };
+    window.addEventListener("tb-ai-done", onDone);
+    return () => window.removeEventListener("tb-ai-done", onDone);
+  }, [program?.id]);
+  // While this chat waits on the server, look every two seconds.
+  useEffect(() => {
+    if (!waiting) return undefined;
+    const t = setInterval(async () => {
+      const ids = messages.filter(m => isAiPending(m.changes)).map(m => m.id);
+      if (!ids.length) return;
+      const { data } = await supabase.from(ADJUST_TABLE).select("id, program_id, content, changes").in("id", ids);
+      for (const r of data || []) {
+        if (isAiPending(r.changes)) continue;
+        if (r.changes && !r.changes.undone) await reloadProgramIntoState(r.program_id, setState);
+        setMessages(m => m.map(x => (x.id === r.id ? { ...x, text: r.content, changes: r.changes || null } : x)));
+        writeAiPending(readAiPending().filter(x => x.id !== r.id));
+      }
+    }, 2000);
+    return () => clearInterval(t);
+  }, [waiting, messages, setState]);
+
+  const sendToServer = async (text) => {
+    setInput("");
+    setError(null);
+    setBusy(true);
+    try {
+      const { user, pending } = await requestAdjustOnServer(program.id, text);
+      setMessages(m => [...m, adjustRowToMessage(user), adjustRowToMessage(pending)]);
+    } catch (err) {
+      setInput(text);
+      setError(err?.message || "Couldn't send that. Try again.");
+    }
+    setBusy(false);
+  };
 
   const send = async (textArg) => {
     speech.clear();
     const text = String(textArg ?? input).trim();
-    if (!text || busy) return;
+    if (!text || busy || waiting) return;
+    // Saved programs are changed on the server, so nothing depends on this
+    // screen staying open. A program only on this phone stays here.
+    if (kept && me && program?.id && !String(program.id).startsWith("plocal")) return sendToServer(text);
     setInput("");
     setError(null);
     const userMsg = { id: newAdjustId("m"), role: "user", text };
@@ -29050,7 +29204,11 @@ function AdjustChat({ state, setState, program, authorId, onClose, compact = fal
               <div className="rounded-2xl px-3 py-2 text-[13px] max-w-[85%] whitespace-pre-wrap" style={{ background: C.orange, color: "#fff" }}>{m.text}</div>
             ) : (
               <div>
-                <div className="text-[13px] leading-relaxed whitespace-pre-wrap" style={{ color: C.text }}>{m.text}</div>
+                <div className="text-[13px] leading-relaxed whitespace-pre-wrap" style={{ color: isAiPending(m.changes) ? C.sub : C.text }}>
+                  {isAiPending(m.changes) && Date.now() - new Date(m.createdAt || Date.now()).getTime() > AI_PENDING_STALE_MS
+                    ? "This one didn't finish, so nothing was changed. Say \"try again\"."
+                    : m.text}
+                </div>
                 <ChangeCard changes={m.changes} busy={busy}
                   canUndo={latestUndoable?.id === m.id}
                   undoHint="Undo the newer change first."
@@ -29059,9 +29217,9 @@ function AdjustChat({ state, setState, program, authorId, onClose, compact = fal
             )}
           </div>
         ))}
-        {busy && (
+        {(busy || waiting) && (
           <div className="flex items-center gap-2 text-[12.5px]" style={{ color: C.sub }}>
-            <LoadingEstimate small label="Making the changes" />
+            <LoadingEstimate small label={waiting ? "Making the changes. You can close this" : "Sending"} />
           </div>
         )}
         {error && <div className="text-[12.5px]" style={{ color: C.red }}>{error}</div>}
@@ -33983,6 +34141,7 @@ function AppInner() {
         {authed && !legalAgreed && <TermsGate onAccepted={() => setLegalAgreed(true)} onLogout={nav.logout} birthday={state.me?.intake?.birthday} />}
         {authed && legalAgreed && <JoinLinkPrompt state={state} setState={setState} isCoach={authed === "coach"} userId={authUserId} />}
         {authed && legalAgreed && <AIAssistant state={state} setState={setState} view={view} navParam={navParam} isCoach={authed === "coach"} userId={authUserId} />}
+        {authed && <AdjustFollowUp setState={setState} userId={authUserId} />}
         {authed && legalAgreed && !joinCodeFromLink() && view !== "athlete-workout" && view !== "coach-session" && (
           <PhoneSetupGate userId={authUserId} forCoach={authed === "coach"} />
         )}
