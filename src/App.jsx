@@ -9844,7 +9844,7 @@ function PlanReadyScreen({ intake, splitStyle, days, programName, weeks, onStart
 // SHARED CHROME
 // ============================================================
 
-function TopBar({ title, onLogout, right, hideBell = false, below = null }) {
+function TopBar({ title, onLogout, right, hideBell = false, below = null, onBack = null }) {
   const notif = React.useContext(NotificationContext);
   const wideBar = useIsWide();
   // `below` is a second row inside the same sticky header (the workout timer).
@@ -9858,7 +9858,15 @@ function TopBar({ title, onLogout, right, hideBell = false, below = null }) {
         borderBottom: `1px solid ${C.border}`,
       }}>
      <div className="flex items-center justify-between gap-3">
-      <h1 className="truncate" style={{ fontFamily: DISPLAY, fontSize: wideBar ? 30 : 25, fontWeight: 700, letterSpacing: "-.02em", color: C.text }}>{title}</h1>
+      <div className="flex items-center gap-1.5 min-w-0">
+        {onBack && (
+          <button type="button" onClick={onBack} aria-label="Back"
+            className="shrink-0 -ml-1.5 w-9 h-9 rounded-full flex items-center justify-center" style={{ color: C.text }}>
+            <ChevronLeft size={26} strokeWidth={2.4} />
+          </button>
+        )}
+        <h1 className="truncate" style={{ fontFamily: DISPLAY, fontSize: wideBar ? 30 : 25, fontWeight: 700, letterSpacing: "-.02em", color: C.text }}>{title}</h1>
+      </div>
       <div className="flex items-center gap-3 shrink-0">
         {right}
         {!hideBell && notif?.open && <NotificationBell count={notif.count} onClick={notif.open} />}
@@ -24395,6 +24403,9 @@ function Workout({ state, setState, nav, dayId, onExit = null, coachFor = null }
           is scheduled for today, and jumps straight to any of them instead of
           stepping. */}
       <TopBar title={day.name}
+        // Out of a workout without the tab bar (Isaiah, 9 Dec): a coach goes
+        // back to the client; anyone else to wherever they came from.
+        onBack={onExit || (() => nav.back())}
         below={<>
           {coachFor && <CoachSessionBanner name={coachFor.name} onExit={onExit} />}
           <SessionSwitchButton isToday={isToday || (!coachFor && !!pullToUndo(state.sessionMoves, day.name, todayISO()))} onClick={() => setPickerOpen(true)} />
@@ -28707,7 +28718,9 @@ function AIAssistant({ state, setState, view, navParam, isCoach, userId }) {
 
   const button = (
     <button type="button" onClick={() => setOpen(true)} aria-label="Ask the AI"
-      className="fixed z-40 rounded-full flex items-center justify-center gap-1.5 font-bold text-[14px]"
+      // Above sheets like a calendar day's session (z-50), so the program can
+      // be changed while looking at it (Isaiah, 9 Dec). Below its own panel.
+      className="fixed z-[52] rounded-full flex items-center justify-center gap-1.5 font-bold text-[14px]"
       style={{
         right: wide ? 28 : 16,
         bottom: wide ? 28 : "calc(84px + env(safe-area-inset-bottom))",
@@ -32669,6 +32682,8 @@ function AppInner() {
   });
   const [view, setView] = useState(null);
   const [navParam, setNavParam] = useState(null);
+  // Where each screen was opened from, for a Back arrow (Isaiah, 9 Dec).
+  const navHistory = useRef([]);
   const [state, setState] = useState(initialState);
   const [sessionLoading, setSessionLoading] = useState(true);
   // The first-run cards. Declared up here with the other AppInner state
@@ -33596,7 +33611,19 @@ function AppInner() {
   };
 
   const nav = {
-    go: (key, param) => { setView(key); setNavParam(param ?? null); },
+    go: (key, param) => {
+      if (view && (key !== view || (param ?? null) !== navParam)) {
+        navHistory.current = [...navHistory.current.slice(-30), { view, param: navParam }];
+      }
+      setView(key); setNavParam(param ?? null);
+    },
+    // Back to the screen this one was opened from, or Home.
+    back: () => {
+      const prev = navHistory.current[navHistory.current.length - 1];
+      navHistory.current = navHistory.current.slice(0, -1);
+      if (prev) { setView(prev.view); setNavParam(prev.param ?? null); }
+      else { setView(authed === "coach" ? "coach-dashboard" : "athlete-dashboard"); setNavParam(null); }
+    },
     // Profile's "Show the walkthrough" (Isaiah, 1 Nov).
     showTour: () => setTourOpen(true),
     logout: () => {

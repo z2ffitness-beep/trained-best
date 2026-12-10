@@ -31,6 +31,13 @@ test("it is on every screen but mid-workout and the message boxes, and asking-on
   assert.ok(src.includes('view === "coach-athlete-detail" && options.some(o => o.key === navParam) ? navParam : null'), "a client's page opens on that client");
 });
 
+test("the AI button sits above a day's session sheet, and a workout has a Back arrow (9 Dec)", () => {
+  assert.ok(src.includes('className="fixed z-[52] rounded-full flex items-center justify-center gap-1.5 font-bold text-[14px]"'));
+  assert.ok(src.includes("onBack={onExit || (() => nav.back())}"));
+  assert.ok(src.includes('aria-label="Back"'));
+  assert.ok(src.includes("navHistory.current = [...navHistory.current.slice(-30), { view, param: navParam }];"));
+});
+
 for (const [name, fn] of tests) {
   try { await fn(); passed++; } catch (err) { console.error(`FAIL  ${name}\n      ${err.message}`); process.exitCode = 1; }
 }
