@@ -25,7 +25,7 @@ const H = await load(APP, [
   { name: "newAdjustId", kind: "const" },
   "storedPhasesValid", "fitPhasesToWeeks", "bakeGeneratedProgression", "skipExerciseInRange",
   "limitNewExerciseToRange", "limitNewExerciseToSpans", "programForAI", "applyAdjustOps", "validateAdjustedProgram",
-  "adjustDiff", "formatWeekList", "buildAdjustMessages", "addDaysISO", { name: "todayISO", kind: "const" }, { name: "toLocalISO", kind: "const" },
+  "adjustDiff", "formatWeekList", "buildAdjustMessages", "addDaysISO", "uniqueDayName", { name: "todayISO", kind: "const" }, { name: "toLocalISO", kind: "const" },
   "buildProgramPlan", "prescribeForWeek", "weekWithinPhase", "applyPhaseIntent", "applyProgression", "applyDeload", "applyStartRamp", "conditioningRestFloor", "parseRestSeconds", { name: "START_LEVELS", kind: "const" },
   "programHasWeeklyPlan", "dayHasWeeklyPlan", "programBlocks", "authoredBlocks", "authoredBlockStarts", "authoredBlocksLookReal",
   "weekEntryFor", "resolveExerciseForWeek", "resolveDayForWeek", "weekKeys", "resolvedFields", "tidyByWeek",

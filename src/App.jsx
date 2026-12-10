@@ -5045,7 +5045,8 @@ function creditWatchlist(athletes, packs, bookings, slots, coachId, { lowAt = 2 
 // session reads from here.
 function programDayColor(program, dayId) {
   const palette = C.days || [C.orange];
-  const i = (program?.days || []).findIndex(d => d.id === dayId);
+  // By the same week order as the numbers, so Day 1 is always the first colour.
+  const i = boardDayOrder(program?.days).findIndex(d => d.id === dayId);
   return palette[(i < 0 ? 0 : i) % palette.length];
 }
 
@@ -28198,7 +28199,7 @@ function applyAdjustOps(program, ops, { exercises = [] } = {}) {
         if (op.name !== undefined) {
           const n = String(op.name || "").trim();
           if (!n) throw new Error("A day name can't be blank.");
-          d.name = n;
+          d.name = uniqueDayName(p.days.filter(x => x.id !== d.id), n);
         }
         if (op.weekday !== undefined) {
           if (op.weekday !== null && !WEEKDAY_ORDER.includes(op.weekday)) throw new Error(`"${op.weekday}" isn't a day of the week.`);
@@ -28211,7 +28212,9 @@ function applyAdjustOps(program, ops, { exercises = [] } = {}) {
         break;
       }
       case "add_day": {
-        const n = String(op.name || "").trim() || "Session";
+        // Session moves and logged workouts find their day by name, so two
+        // days with one name get mixed up (9 Dec: three "Aerobic Conditioning").
+        const n = uniqueDayName(p.days, String(op.name || "").trim() || "Session");
         if (op.weekday && !WEEKDAY_ORDER.includes(op.weekday)) throw new Error(`"${op.weekday}" isn't a day of the week.`);
         const id = String(op.id || newAdjustId("d"));
         if ((p.days || []).some(d => d.id === id)) throw new Error(`There is already a day with the id ${id}.`);
@@ -28377,6 +28380,7 @@ How to work:
 - A deload week: about 60 percent of the sets (rounded, at least 1) and RPE about 2 lower, same movements.
 - If the request is unclear, would remove everything from a day, or you can't do it with these operations, return "ops": [] and ask one short question in "reply".
 - Never invent ids. New days get a new id you choose, as in add_day.
+- Day names say what the session is ("Lower Strength", "Aerobic Intervals A"). Never start one with "Day 1" or a weekday: the app numbers days by their order in the week, Monday first, and the weekday field says the day. Every day needs its own name; no two the same.
 - A rebuild or "a new program" is allowed: remove_day the old days and add_day the new ones, each with its exercises. Every day must end up with exercises.
 - "Do it again", "try again" or "go" means: do their last request from this conversation that wasn't done.
 - Today's date is given with each request; use it for "tomorrow", "next Monday" and the like.
@@ -28423,6 +28427,13 @@ function programBoardWeek(program, day, week, plan, authored) {
   const sorted = [...(day?.exercises || [])].sort((a, b) => phaseIndex(a.phase) - phaseIndex(b.phase));
   const items = sorted.map(x => prescribeForWeek(x, plan, week, authored)).filter(Boolean);
   return buildSessionBlocks(items);
+}
+
+// "Aerobic Conditioning", "Aerobic Conditioning 2", ... never two the same.
+function uniqueDayName(days, name) {
+  const taken = new Set((days || []).map(d => String(d.name || "").trim().toLowerCase()));
+  if (!taken.has(name.toLowerCase())) return name;
+  for (let k = 2; ; k++) if (!taken.has(`${name} ${k}`.toLowerCase())) return `${name} ${k}`;
 }
 
 function boardDayOrder(days) {
@@ -29332,9 +29343,19 @@ function calendarSessionShort(name) {
 // Which day of the program a session is: 1 for the first day, and so on,
 // in the program's own order. Isaiah, 30 Oct: the calendar said "Day" and a
 // colour, because a session named "Day 1" was cut to its first word.
+// Day 1 is the first session of the week, Monday first, whatever order the
+// days were added in (Isaiah, 9 Dec: days added later were numbered after the
+// rest, so a week read Day 3, Day 4, Day 1, Day 5, Day 2). The same order as
+// the program board's columns. Nothing stored changes; it is only how a day
+// is numbered on screen.
 function programDayNumber(program, dayId) {
-  const i = (program?.days || []).findIndex(d => d.id === dayId);
+  const i = boardDayOrder(program?.days).findIndex(d => d.id === dayId);
   return i >= 0 ? i + 1 : null;
+}
+// "Day 2 — Deadlift + Pull-Up" shown beside its own number reads "Deadlift + Pull-Up".
+function dayNameWithoutNumber(name) {
+  const rest = String(name || "").replace(/^\s*(day|session)\s*\d+\s*[—–:\-·]\s*/i, "").trim();
+  return rest || String(name || "");
 }
 
 // What one calendar date holds (8 Dec): the session there (by the program,
@@ -29546,7 +29567,8 @@ function CalendarViewPage({ state: realState, setState, nav, client = null }) {
         {months.map(first => {
           const y = first.getFullYear();
           const m = first.getMonth();
-          const lead = new Date(y, m, 1).getDay();
+          // Monday first, like the week view and the program board (9 Dec).
+          const lead = (new Date(y, m, 1).getDay() + 6) % 7;
           const count = new Date(y, m + 1, 0).getDate();
           const cells = [...Array(lead).fill(null), ...Array.from({ length: count }, (_, i) => i + 1)];
           const isThisMonth = isoFor(y, m, 1).slice(0, 7) === todayStr.slice(0, 7);
@@ -29571,7 +29593,7 @@ function CalendarViewPage({ state: realState, setState, nav, client = null }) {
                 )}
               </div>
               <div className="grid grid-cols-7 gap-1">
-                {["S", "M", "T", "W", "T", "F", "S"].map((d, i) => <div key={i} className="text-center text-[11px]" style={{ color: C.faint }}>{d}</div>)}
+                {["M", "T", "W", "T", "F", "S", "S"].map((d, i) => <div key={i} className="text-center text-[11px]" style={{ color: C.faint }}>{d}</div>)}
                 {cells.map((d, i) => {
                   if (d === null) return <div key={`empty${i}`} />;
                   const ds = isoFor(y, m, d);
@@ -29666,6 +29688,7 @@ function CalendarViewPage({ state: realState, setState, nav, client = null }) {
         hasProgram={!!myProgram}
         canEditProgram={canEditProgram}
         viewOnly={!!client}
+        dayNumber={openDate && scheduledDayFor(openDate) ? programDayNumber(myProgram, scheduledDayFor(openDate).id) : null}
         onDeleteDate={client ? null : () => { deleteDate(openDate); setOpenDate(null); }}
         onRestoreDate={client ? null : () => restoreDate(openDate)}
         onAddOnDate={client ? null : (dayId) => { addOnDate(dayId, openDate); }}
@@ -29694,7 +29717,7 @@ function CalendarViewPage({ state: realState, setState, nav, client = null }) {
 function DayDetailModal({ open, onClose, date, day, allDays, logs, exById, onExerciseClick, onSetWeekday, onAddSkip, onRemoveSkip, colorOf, onDoToday = null,
   deletedDay = null, addedOnDate = false, hasProgram = true, canEditProgram = false,
   onDeleteDate = null, onRestoreDate = null, onAddOnDate = null, onNewSession = null, onEditSession = null, onDeleteWorkoutDay = null, onStartProgram = null,
-  viewOnly = false }) {
+  viewOnly = false, dayNumber = null }) {
   const [clearStart, setClearStart] = useState("");
   const [clearEnd, setClearEnd] = useState("");
   const [confirmDelete, setConfirmDelete] = useState(false);
@@ -29726,7 +29749,8 @@ function DayDetailModal({ open, onClose, date, day, allDays, logs, exById, onExe
               background: `${colorOf ? colorOf(day.id) : C.blue}14`,
               border: `1px solid ${colorOf ? colorOf(day.id) : C.blue}55`,
             }}>
-            <div className="text-[19px] font-bold" style={{ fontFamily: DISPLAY, color: C.text }}>{day.name}</div>
+            {dayNumber && <div className="text-[11px] uppercase tracking-[.16em] font-semibold mb-0.5" style={{ color: colorOf ? colorOf(day.id) : C.blue }}>Day {dayNumber}</div>}
+            <div className="text-[19px] font-bold" style={{ fontFamily: DISPLAY, color: C.text }}>{dayNumber ? dayNameWithoutNumber(day.name) : day.name}</div>
             <div className="text-[12.5px] mt-0.5" style={{ color: C.sub }}>
               {day.exercises.length} exercises · ~{sessionMinutes(day.exercises)} min
             </div>
