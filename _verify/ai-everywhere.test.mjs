@@ -7,7 +7,7 @@ import { load, readSource } from "./extract.mjs";
 const here = path.dirname(fileURLToPath(import.meta.url));
 const APP = path.join(here, "..", "src", "App.jsx");
 const src = readSource(APP);
-const H = await load(APP, ["assistantOptions"]);
+const H = await load(APP, ["assistantOptions", "claimsAChange"]);
 let passed = 0; const tests = []; const test = (n, f) => tests.push([n, f]);
 
 const programs = [{ id: "p0", name: "Mine" }, { id: "p1", name: "Mitch's" }, { id: "p2", name: "Rasaam's" }];
@@ -44,6 +44,14 @@ test("the program stays in view while the AI is open (9 Dec)", () => {
   assert.ok(src.includes('root.style.setProperty("--ai-pad-bottom", bottom);'));
   assert.ok(src.includes('maxHeight: "calc(88dvh - var(--ai-pad-bottom, 0px) * 0.88)",'), "a day's sheet sits above the panel");
   assert.ok(src.includes('{tall ? <><ChevronDown size={12} /> Show the program</> : <><ChevronUp size={12} /> Bigger chat</>}'));
+});
+
+test("a reply can't claim a change it didn't make, and Undo asks first (9 Dec)", () => {
+  assert.equal(H.claimsAChange("Got it, 50 minutes in the final four weeks. Updated the third conditioning block."), true);
+  assert.equal(H.claimsAChange("Weeks 9 to 12 now read 50 minutes."), true);
+  assert.equal(H.claimsAChange("Day 1 works on hinge strength and power."), false);
+  assert.ok(src.includes("if (!ops.length && !readOnly && claimsAChange(reply)) {"));
+  assert.ok(src.includes('{confirmUndo ? "Tap again to undo" : "Undo"}'));
 });
 
 for (const [name, fn] of tests) {

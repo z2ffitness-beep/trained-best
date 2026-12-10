@@ -28400,7 +28400,12 @@ How to work:
 - "Do it again", "try again" or "go" means: do their last request from this conversation that wasn't done.
 - Today's date is given with each request; use it for "tomorrow", "next Monday" and the like.
 - The program runs exactly "weeks" weeks, from "startsOn" to "endsOn", and nothing is scheduled before or after. To make it longer or shorter use add_weeks or remove_weeks; to move it use set_start. If they say how long it lasts or when it starts and the program already matches, change nothing and say so, with the dates.
-- If they ask a question rather than for a change, answer it in "reply" (up to five short sentences) with "ops": [].`;
+- If they ask a question rather than for a change, answer it in "reply" (up to five short sentences) with "ops": [].
+- "reply" describes only what "ops" does. With "ops": [] never say you changed, updated, added or set anything. If what they mention isn't in the program (a day or exercise that isn't there), say so plainly and ask.`;
+
+function claimsAChange(text) {
+  return /\b(updated|changed|added|removed|swapped|replaced|moved|rebuilt|renamed|set (it|them|the)|now (reads?|is|are|has))\b/i.test(String(text || ""));
+}
 
 // Added to the above for a client whose program belongs to their coach.
 const ADJUST_READ_ONLY = `
@@ -28647,6 +28652,9 @@ function adjustRowToMessage(r) {
 
 function ChangeCard({ changes, canUndo, undoHint, onUndo, busy }) {
   const [open, setOpen] = useState(false);
+  // One tap took back a 72-workout change on Rasaam's program (9 Dec). Undo
+  // now asks first.
+  const [confirmUndo, setConfirmUndo] = useState(false);
   if (!changes) return null;
   const { rows = [], other = [], workouts = 0, undone } = changes;
   return (
@@ -28662,9 +28670,11 @@ function ChangeCard({ changes, canUndo, undoHint, onUndo, busy }) {
           {undone
             ? <span className="text-[11px] font-semibold" style={{ color: C.faint }}>Undone</span>
             : canUndo && (
-              <span role="button" tabIndex={0} onClick={(e) => { e.stopPropagation(); if (!busy) onUndo(); }}
-                className="text-[11px] font-semibold rounded-full px-2.5 py-1" style={{ color: C.blue, border: `1px solid ${C.blue}55`, opacity: busy ? 0.5 : 1 }}>
-                Undo
+              <span role="button" tabIndex={0}
+                onClick={(e) => { e.stopPropagation(); if (busy) return; if (confirmUndo) { setConfirmUndo(false); onUndo(); } else setConfirmUndo(true); }}
+                className="text-[11px] font-semibold rounded-full px-2.5 py-1"
+                style={{ color: confirmUndo ? "#fff" : C.blue, background: confirmUndo ? C.red : "transparent", border: `1px solid ${confirmUndo ? C.red : C.blue + "55"}`, opacity: busy ? 0.5 : 1 }}>
+                {confirmUndo ? "Tap again to undo" : "Undo"}
               </span>
             )}
           <ChevronRight size={16} style={{ color: C.faint, transform: open ? "rotate(90deg)" : "none", transition: "transform .15s" }} />
@@ -28908,6 +28918,12 @@ function AdjustChat({ state, setState, program, authorId, onClose, compact = fal
       // Asking only: whatever comes back, nothing is changed.
       const ops = !readOnly && Array.isArray(parsed?.ops) ? parsed.ops : [];
       let reply = String(parsed?.reply || "").trim() || (ops.length ? "Done." : "Can you say a bit more about what to change?");
+      // 9 Dec: "Updated the third conditioning block ... now read 50 minutes"
+      // came back with no changes at all; the days it named had been undone.
+      // A reply that claims a change it didn't make says so.
+      if (!ops.length && !readOnly && claimsAChange(reply)) {
+        reply += "\n\nNothing was actually changed. Check the program above and say what to change again.";
+      }
       let changes = null;
       if (ops.length) {
         let result;
