@@ -71,6 +71,31 @@ test("a change that can't be made, or an AI that fails, still fills in the reply
   assert.match(calls.find(c => c.p === "program_ai_messages?id=eq.p4").body.content, /I couldn't finish that one.*Overloaded/);
 });
 
+test("the request and its reply are written in one batch with the same fields (10 Dec)", async () => {
+  const sent = [];
+  process.env.ANTHROPIC_API_KEY = "k"; process.env.SUPABASE_URL = "https://db.example"; process.env.SUPABASE_ANON_KEY = "anon";
+  globalThis.fetch = async (url, opts = {}) => {
+    url = String(url);
+    if (url.endsWith("/auth/v1/user")) return new Response(JSON.stringify({ id: "c1" }), { status: 200 });
+    if (url.includes("/rest/v1/programs")) return new Response(JSON.stringify([row]), { status: 200 });
+    if (url.includes("/rest/v1/program_ai_messages") && (opts.method || "GET") === "GET") return new Response("[]", { status: 200 });
+    if (url.includes("/rest/v1/program_ai_messages") && opts.method === "POST") {
+      const rows = JSON.parse(opts.body);
+      sent.push(rows);
+      // As PostgREST does: a batch whose rows have different keys is refused.
+      const keys = rows.map(r => Object.keys(r).sort().join(","));
+      if (new Set(keys).size > 1) return new Response(JSON.stringify({ code: "PGRST102", message: "All object keys must match" }), { status: 400 });
+      return new Response(JSON.stringify(rows.map((r, i) => ({ ...r, id: "m" + i, created_at: "2026-12-10" }))), { status: 201 });
+    }
+    return new Response(new Blob([""]).stream(), { status: 200 });
+  };
+  const res = { statusCode: 0, body: null, headers: {}, setHeader() {}, status(c) { this.statusCode = c; return this; }, json(b) { this.body = b; return this; }, end() { return this; } };
+  await mod.default({ method: "POST", headers: { authorization: "Bearer t" }, body: { programId: row.id, request: "make Monday lighter" } }, res);
+  assert.equal(res.statusCode, 202, JSON.stringify(res.body));
+  assert.equal(res.body.user.role, "user");
+  assert.equal(res.body.pending.changes.pending, true);
+});
+
 test("the app sends saved programs to the server and picks the result up anywhere", () => {
   assert.ok(src.includes('if (kept && me && program?.id && !String(program.id).startsWith("plocal")) return sendToServer(text);'));
   assert.ok(src.includes("{authed && <AdjustFollowUp setState={setState} userId={authUserId} />}"));

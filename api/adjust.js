@@ -184,13 +184,18 @@ export default async function handler(req, res) {
 
   const made = await db(TABLE, {
     method: "POST", prefer: "return=representation",
+    // Both rows carry the same fields: the database's web layer refuses a
+    // batch whose rows differ ("All object keys must match"), which stopped
+    // every request on 10 Dec before it reached the AI.
     body: [
-      { program_id: programId, author_id: user.id, role: "user", content: request },
+      { program_id: programId, author_id: user.id, role: "user", content: request, changes: null },
       { program_id: programId, author_id: user.id, role: "assistant", content: WORKING_TEXT, changes: { pending: true, startedAt: new Date().toISOString() } },
     ],
   });
   if (!made.ok || !Array.isArray(made.data) || made.data.length < 2) {
-    return res.status(500).json({ error: "Couldn't start that. Check your connection and try again." });
+    const why = (made.data && (made.data.message || made.data.hint)) || `status ${made.status}`;
+    console.error("adjust: couldn't write the chat rows:", why);
+    return res.status(500).json({ error: `Couldn't start that (${String(why).slice(0, 120)}). Try again.` });
   }
   const [userRow, pendingRow] = made.data[0].role === "user" ? made.data : [made.data[1], made.data[0]];
 
