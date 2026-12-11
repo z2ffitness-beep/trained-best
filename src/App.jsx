@@ -9,7 +9,7 @@ import {
   AlertCircle, Swords, HeartPulse, Ruler, Scale, ChevronsUpDown, Wand2, Loader2, Eye,
   MoreHorizontal, Copy, EyeOff, UserPlus, Bell, MapPin, Video, Inbox, Smartphone, Monitor,
   Moon, Leaf, Heart, Phone, Minus, Printer, MessageCircle,
-  Mic, MicOff, Hourglass, Sprout, Bug, Share, SquarePlus,
+  Mic, MicOff, Hourglass, Sprout, Bug, Share, SquarePlus, Maximize2, Minimize2,
 } from "lucide-react";
 // Auto-generated exercise image assets (base64 JPEG thumbnails, 480px wide)
 const EXERCISE_IMAGES = {
@@ -28479,14 +28479,15 @@ function boardDayOrder(days) {
     .map(x => x.d);
 }
 
-function ProgramBoardDay({ day, week, program, plan, authored, exById, onExerciseClick, onEditDay, onEditExercise, onAddExercise }) {
+function ProgramBoardDay({ day, week, program, plan, authored, exById, onExerciseClick, onEditDay, onEditExercise, onAddExercise, dateLabel = null, color = null }) {
   const blocks = programBoardWeek(program, day, week, plan, authored);
   return (
-    <div className="rounded-xl p-3" style={card({ borderRadius: 14 })}>
+    <div className="rounded-xl p-3" style={card({ borderRadius: 14, ...(color ? { borderTop: `3px solid ${color}` } : {}) })}>
+      {dateLabel && <div className="text-[11px] mb-0.5" style={{ color: C.faint }}>{dateLabel}</div>}
       <div className="flex items-baseline justify-between gap-2 mb-2">
         <div className="font-semibold text-[15px] leading-tight" style={{ fontFamily: DISPLAY, color: C.text }}>{day.name || "Session"}</div>
         <div className="flex items-center gap-2 shrink-0">
-          {day.weekday && <div className="text-[11px]" style={{ color: C.faint }}>{day.weekday.slice(0, 3)}</div>}
+          {!dateLabel && day.weekday && <div className="text-[11px]" style={{ color: C.faint }}>{day.weekday.slice(0, 3)}</div>}
           {onEditDay && (
             <button onClick={() => onEditDay(day)} className="text-[11px] font-semibold rounded-full px-2 py-0.5"
               style={{ color: C.blue, border: `1px solid ${C.blue}55` }} aria-label={`Edit ${day.name || "session"}`}>
@@ -28538,80 +28539,499 @@ function ProgramBoardDay({ day, week, program, plan, authored, exById, onExercis
   );
 }
 
-function ProgramBoard({ program, exercises, onExerciseClick, onEditDay, onEditExercise = null, onAddExercise = null }) {
-  const wide = useIsWide();
+// ---------- the program grid (Isaiah, 10 Dec) ----------
+//
+// After Relay again: "I can view blocks. I can view weeks. I can view
+// individual days, and I can even see the exercises within each day. It needs
+// to be that comprehensive", on the phone and on a computer.
+//
+// One grid, four zoom levels, the same on both:
+//   Blocks     one row per phase, and what each session is built on in it
+//   Weeks      every week, Monday to Sunday, the session on each day
+//   Days       every week, each session with its exercises, sets and reps
+//   Exercises  every week, each session in full, tap an exercise to edit it
+// Phases run across the top as coloured bands; tapping one jumps to it.
+// Tapping a session anywhere opens it in Exercises at that week.
+// A computer gets Monday to Sunday side by side, rest days as narrow columns.
+// A phone gets the same weeks stacked: Weeks fits all seven days on screen,
+// Days puts a week's sessions two to a row, and Exercises swipes through them.
+//
+// Every number comes from prescribeForWeek, the same as the workout screen,
+// so the grid can never disagree with what the athlete is told on the day.
+
+const GRID_ZOOMS = [
+  { key: "blocks", label: "Blocks" },
+  { key: "weeks", label: "Weeks" },
+  { key: "days", label: "Days" },
+  { key: "exercises", label: "Exercises" },
+];
+const GRID_ZOOM_KEY = "tb_grid_zoom";
+const PHASE_COLORS = ["#5B8DEF", "#A57BE8", "#E8A23C", "#3DBE7A", "#F0775A", "#2BB5B5"];
+
+function readGridZoom() {
+  try {
+    const v = localStorage.getItem(GRID_ZOOM_KEY);
+    return GRID_ZOOMS.some(z => z.key === v) ? v : "exercises";
+  } catch { return "exercises"; }
+}
+function writeGridZoom(v) {
+  try { localStorage.setItem(GRID_ZOOM_KEY, v); } catch { /* storage off: the choice lasts this visit */ }
+}
+
+const weekdayOfISO = (iso) => WEEKDAY_ORDER[(new Date(iso + "T00:00:00").getDay() + 6) % 7];
+
+// Everything the grid draws, worked out once.
+function programGridModel(program, today = todayISO()) {
   const total = Math.max(1, Math.round(Number(program?.weeks) || 0) || 1);
-  const [week, setWeek] = useState(() => Math.min(total, Math.max(1, currentProgramWeek(program) || 1)));
-  if (!program || !(program.days || []).length) {
+  const authored = programHasWeeklyPlan(program);
+  const plan = buildProgramPlan(program?.weeks);
+  const deloads = new Set(authored ? authoredDeloadWeeks(program) : (plan.deloadWeeks || []));
+  const days = boardDayOrder(program?.days);
+  const columns = WEEKDAY_ORDER.map(wd => ({ weekday: wd, days: days.filter(d => d.weekday === wd) }));
+  const unscheduled = days.filter(d => !WEEKDAY_ORDER.includes(d.weekday));
+  if (unscheduled.length) columns.push({ weekday: null, days: unscheduled });
+  const blocks = programBlocks(program);
+  const phases = blocks.map((b, i) => ({
+    ...b,
+    name: b.name || (blocks.length > 1 ? `Phase ${b.index}` : "Program"),
+    color: PHASE_COLORS[i % PHASE_COLORS.length],
+  }));
+  const phaseOf = (w) => phases.find(p => w >= p.startWeek && w <= p.endWeek) || phases[phases.length - 1] || null;
+  const startRaw = program?.startedOn || program?.started_on;
+  const start = startRaw ? String(startRaw).slice(0, 10) : null;
+  // The date a weekday falls on in a program week. Weeks are the same 7-day
+  // blocks from the start date that programWeekFor counts, so the date shown
+  // is the one that gets this week's numbers.
+  const dateOf = (w, weekday) => {
+    if (!start || !weekday) return null;
+    const base = addDaysISO(start, (w - 1) * 7);
+    for (let k = 0; k < 7; k++) {
+      const d = addDaysISO(base, k);
+      if (d && weekdayOfISO(d) === weekday) return d;
+    }
+    return null;
+  };
+  const weekRange = (w) => (start ? [addDaysISO(start, (w - 1) * 7), addDaysISO(start, (w - 1) * 7 + 6)] : null);
+  const nowWeek = start && programRunsOn(program, today) ? programWeekFor(program, today) : null;
+  return { total, authored, plan, deloads, days, columns, phases, phaseOf, dateOf, weekRange, nowWeek, start };
+}
+
+// The first few movements a session is built on that week: power and main
+// lifts first, then the rest.
+function gridKeyLifts(program, day, week, model, nameOf, n = 3) {
+  const blocks = programBoardWeek(program, day, week, model.plan, model.authored);
+  const order = ["power", "strength", "accessory", "conditioning", "warmup", "cooldown"];
+  return order.flatMap(k => blocks.find(b => b.key === k)?.items || []).slice(0, n).map(nameOf);
+}
+
+function gridDateLabel(model, week, weekday) {
+  const d = model.dateOf(week, weekday);
+  const wd = weekday ? weekday.slice(0, 3) : "Any day";
+  return d ? `${wd} · ${formatLogDate(d)}` : wd;
+}
+
+// A week's session, compact: sections, names, sets and reps, nothing else.
+function GridDayCompact({ day, week, program, model, nameOf, dateLabel, color, onOpen }) {
+  const blocks = programBoardWeek(program, day, week, model.plan, model.authored);
+  return (
+    <button onClick={onOpen} className="w-full text-left rounded-xl p-2.5"
+      style={card({ borderRadius: 12, borderLeft: `3px solid ${color}` })}>
+      {dateLabel && <div className="text-[10.5px]" style={{ color: C.faint }}>{dateLabel}</div>}
+      <div className="text-[13px] font-semibold leading-tight" style={{ color: C.text, fontFamily: DISPLAY }}>{day.name || "Session"}</div>
+      {blocks.length === 0 && <div className="text-[11.5px] mt-1" style={{ color: C.faint }}>Nothing this week.</div>}
+      {blocks.map(b => (
+        <div key={b.key} className="mt-1.5">
+          <div className="text-[9.5px] uppercase tracking-[.12em] font-semibold" style={{ color: b.accent || C.sub }}>{b.label}</div>
+          {b.items.map((x, i) => (
+            <div key={x.id || i} className="flex flex-wrap justify-between gap-x-2 text-[11.5px] leading-snug">
+              <span className="min-w-0" style={{ color: C.text }}>{nameOf(x)}</span>
+              <span className="ml-auto tabular-nums" style={{ color: C.faint }}>{x.sets}×{x.reps}</span>
+            </div>
+          ))}
+        </div>
+      ))}
+    </button>
+  );
+}
+
+function ProgramBoard({ program, exercises, onExerciseClick, onEditDay, onEditExercise = null, onAddExercise = null, aside = null }) {
+  const wide = useIsWide();
+  const [zoom, setZoomRaw] = useState(readGridZoom);
+  const setZoom = (z) => { setZoomRaw(z); writeGridZoom(z); };
+  const [jump, setJump] = useState(null);
+  const [full, setFull] = useState(false);
+  const rootRef = useRef(null);
+  const hasDays = !!(program && (program.days || []).length);
+  const model = useMemo(() => (hasDays ? programGridModel(program) : null), [program, hasDays]);
+
+  // Scroll to a week (and a session in it) once the zoom it lives in is drawn.
+  useEffect(() => {
+    if (!jump) return undefined;
+    const t = setTimeout(() => {
+      const root = rootRef.current;
+      if (root) {
+        // The week's heading first, then sideways to the session in it.
+        const weekEl = root.querySelector(`[data-grid-week="${jump.week}"]`) || root.querySelector(`[data-grid-phase="${jump.week}"]`);
+        weekEl?.scrollIntoView({ block: "start" });
+        const cell = jump.dayId && root.querySelector(`[data-grid-cell="${jump.week}:${jump.dayId}"]`);
+        // Sideways only, so the week's heading stays in view above it.
+        const row = cell && cell.closest(".overflow-x-auto");
+        if (row) row.scrollLeft += cell.getBoundingClientRect().left - row.getBoundingClientRect().left - 16;
+      }
+      setJump(null);
+    }, 40);
+    return () => clearTimeout(t);
+  }, [jump, zoom, full]);
+
+  // The AI button works on the program on screen. In full screen on a
+  // computer the chat is docked beside the grid, so the button steps aside.
+  const docked = full && wide && !!aside;
+  useEffect(() => {
+    if (!program?.id) return undefined;
+    window.dispatchEvent(new CustomEvent("tb-ai-focus", { detail: { programId: program.id, docked } }));
+    return () => window.dispatchEvent(new CustomEvent("tb-ai-focus", { detail: null }));
+  }, [program?.id, docked]);
+
+  // Full screen: Escape leaves it, the page behind stops scrolling, and it
+  // opens on this week.
+  useEffect(() => {
+    if (!full) return undefined;
+    const onKey = (e) => { if (e.key === "Escape") setFull(false); };
+    window.addEventListener("keydown", onKey);
+    const was = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    if (model?.nowWeek > 1 && zoom !== "blocks") setJump({ week: model.nowWeek });
+    return () => { window.removeEventListener("keydown", onKey); document.body.style.overflow = was; };
+  }, [full]);
+
+  if (!hasDays) {
     return (
       <div className="rounded-2xl p-6 text-center" style={{ ...card(), border: `1px dashed ${C.border}` }}>
         <div className="text-[15px] font-semibold" style={{ color: C.text }}>No program yet</div>
       </div>
     );
   }
-  const authored = programHasWeeklyPlan(program);
-  const plan = buildProgramPlan(program.weeks);
-  const deloads = new Set(authored ? authoredDeloadWeeks(program) : (plan.deloadWeeks || []));
-  const days = boardDayOrder(program.days);
+
   const byId = new Map((exercises || []).map(e => [e.id, e]));
   const exById = (id) => byId.get(id);
-  const nowWeek = currentProgramWeek(program);
-  const named = storedPhasesValid(program.phases, total) ? program.phases : null;
-  const phaseName = (w) => named?.find(ph => w >= ph.startWeek && w <= ph.endWeek)?.name || null;
-  const rampLevel = authored ? null : programStartRamp(program);
-  const rampTag = (w) => (startRampNotice(rampLevel, w) ? START_LEVELS[rampLevel].label : null);
-  const weekLabel = (w) => `Week ${w}${phaseName(w) ? ` · ${phaseName(w)}` : ""}${rampTag(w) ? ` · ${rampTag(w)}` : ""}${deloads.has(w) ? " · Deload" : ""}${w === nowWeek ? " · This week" : ""}`;
-  const shared = { program, plan, authored, exById, onExerciseClick, onEditDay, onEditExercise, onAddExercise };
+  const nameOf = (x) => exById(x.exerciseId)?.name || x.name || "Exercise";
+  const colorOf = (d) => programDayColor(program, d.id);
+  const rampLevel = model.authored ? null : programStartRamp(program);
+  const weeks = Array.from({ length: model.total }, (_, i) => i + 1);
+  const shared = { program, plan: model.plan, authored: model.authored, exById, onExerciseClick, onEditDay, onEditExercise, onAddExercise };
+  const openIn = (week, dayId = null) => { setZoom("exercises"); setJump({ week, dayId }); };
+  const weekTags = (w) => [
+    startRampNotice(rampLevel, w) ? START_LEVELS[rampLevel].label : null,
+    model.deloads.has(w) ? "Deload" : null,
+    w === model.nowWeek ? "This week" : null,
+  ].filter(Boolean);
+  const rangeText = (w) => {
+    const r = model.weekRange(w);
+    return r ? `${formatLogDate(r[0])} – ${formatLogDate(r[1])}` : null;
+  };
+  const weekdayHead = (wd) => (wd ? wd.slice(0, 3) : "Any day");
 
-  if (!wide) {
-    const shown = Math.min(total, Math.max(1, week));
-    return (
-      <div>
-        <div className="flex items-center justify-between rounded-xl px-3 py-2.5 mb-3" style={card({ borderRadius: 14 })}>
-          <button onClick={() => setWeek(w => Math.max(1, w - 1))} disabled={shown <= 1} aria-label="Previous week"
-            style={{ opacity: shown <= 1 ? 0.3 : 1 }}><ChevronLeft size={20} style={{ color: C.sub }} /></button>
-          <div className="text-center">
-            <div className="font-semibold text-[15px]" style={{ fontFamily: DISPLAY, color: C.text }}>Week {shown} of {total}</div>
-            {(phaseName(shown) || rampTag(shown) || deloads.has(shown) || shown === nowWeek) && (
-              <div className="text-[11px]" style={{ color: C.orange }}>{[phaseName(shown), rampTag(shown), deloads.has(shown) ? "Deload" : null, shown === nowWeek ? "This week" : null].filter(Boolean).join(" · ")}</div>
-            )}
-          </div>
-          <button onClick={() => setWeek(w => Math.min(total, w + 1))} disabled={shown >= total} aria-label="Next week"
-            style={{ opacity: shown >= total ? 0.3 : 1 }}><ChevronRight size={20} style={{ color: C.sub }} /></button>
-        </div>
-        {(() => {
-          const ramp = startRampNotice(rampLevel, shown);
-          if (!ramp) return null;
-          return (
-            <div className="rounded-xl p-3.5 mb-3 flex items-start gap-2.5" style={{ background: `${C.olive}12`, border: `1px solid ${C.olive}55` }}>
-              <Sprout size={15} className="shrink-0 mt-0.5" style={{ color: C.olive }} />
-              <div className="text-[12.5px] leading-relaxed" style={{ color: C.sub }}>
-                <span className="font-semibold" style={{ color: C.olive }}>{ramp.title}. </span>{ramp.text}
-              </div>
+  // ---- the toolbar and the phase bands ----
+  const toolbar = (
+    <div className="flex items-center gap-2 mb-3">
+      <div className="flex-1 min-w-0" style={{ maxWidth: wide ? 460 : "none" }}>
+        <SegmentedTabs value={zoom} onChange={setZoom} options={GRID_ZOOMS} />
+      </div>
+      <button onClick={() => setFull(f => !f)} aria-label={full ? "Leave full screen" : "Full screen"}
+        className="shrink-0 rounded-xl flex items-center gap-1.5 text-[12.5px] font-semibold"
+        style={{ height: 44, padding: wide ? "0 14px" : "0 12px", background: C.panelAlt, border: `1px solid ${C.border}`, color: C.text }}>
+        {full ? <Minimize2 size={16} /> : <Maximize2 size={16} />}
+        {wide && (full ? "Exit full screen" : "Full screen")}
+      </button>
+    </div>
+  );
+  const phaseBand = (
+    <div className={`flex gap-1 mb-3 ${wide ? "" : "overflow-x-auto pb-1"}`} role="list" aria-label="Phases" style={{ scrollbarWidth: "none" }}>
+      {model.phases.map(p => {
+        const span = p.endWeek - p.startWeek + 1;
+        const here = model.nowWeek && model.nowWeek >= p.startWeek && model.nowWeek <= p.endWeek;
+        return (
+          <button key={p.index} role="listitem"
+            onClick={() => setJump({ week: p.startWeek })}
+            className="min-w-0 rounded-lg text-left px-2 py-1.5"
+            style={{ flex: `${span} 1 0`, minWidth: wide ? 0 : 104, background: `${p.color}22`, borderTop: `3px solid ${p.color}`, boxShadow: here ? `inset 0 0 0 1.5px ${p.color}` : "none" }}>
+            <div className="text-[11.5px] font-semibold leading-tight" style={{ color: p.color, display: "-webkit-box", WebkitLineClamp: 2, WebkitBoxOrient: "vertical", overflow: "hidden" }}>{p.name}</div>
+            <div className="text-[10.5px] tabular-nums truncate" style={{ color: C.sub }}>
+              {span === 1 ? `Week ${p.startWeek}` : `Weeks ${p.startWeek}–${p.endWeek}`}
             </div>
-          );
-        })()}
-        <div className="space-y-3">
-          {days.map(d => <ProgramBoardDay key={d.id} day={d} week={shown} {...shared} />)}
+          </button>
+        );
+      })}
+    </div>
+  );
+
+  // ---- Blocks ----
+  const blocksView = wide ? (
+    <div className="overflow-x-auto pb-2">
+      <div style={{ minWidth: 190 + model.columns.length * 150 }}>
+        <div className="grid gap-2 mb-2" style={{ gridTemplateColumns: `180px repeat(${model.columns.length}, minmax(140px, 1fr))` }}>
+          <div />
+          {model.columns.map(col => (
+            <div key={col.weekday || "any"} className="text-[11px] uppercase tracking-[.14em] font-semibold px-1" style={{ color: C.faint }}>{weekdayHead(col.weekday)}</div>
+          ))}
         </div>
+        {model.phases.map(p => (
+          <div key={p.index} data-grid-phase={p.startWeek} className="grid gap-2 mb-3" style={{ gridTemplateColumns: `180px repeat(${model.columns.length}, minmax(140px, 1fr))`, scrollMarginTop: 12 }}>
+            <div className="rounded-xl p-3" style={{ background: `${p.color}1A`, borderLeft: `4px solid ${p.color}` }}>
+              <div className="text-[14px] font-semibold leading-tight" style={{ color: C.text, fontFamily: DISPLAY }}>{p.name}</div>
+              <div className="text-[11.5px] mt-1" style={{ color: C.sub }}>Weeks {p.startWeek}–{p.endWeek}</div>
+              {weeks.filter(w => w >= p.startWeek && w <= p.endWeek && model.deloads.has(w)).map(w => (
+                <div key={w} className="text-[11px] mt-0.5" style={{ color: p.color }}>Deload week {w}</div>
+              ))}
+              {model.weekRange(p.startWeek) && (
+                <div className="text-[11px] mt-1" style={{ color: C.faint }}>{formatLogDate(model.weekRange(p.startWeek)[0])} – {formatLogDate(model.weekRange(p.endWeek)[1])}</div>
+              )}
+            </div>
+            {model.columns.map(col => (
+              <div key={col.weekday || "any"} className="space-y-2">
+                {col.days.length === 0 && <div className="rounded-xl h-full min-h-[64px] flex items-center justify-center text-[11px]" style={{ color: C.faint, border: `1px dashed ${C.border}` }}>Rest</div>}
+                {col.days.map(d => (
+                  <button key={d.id} onClick={() => openIn(p.startWeek, d.id)} className="w-full text-left rounded-xl p-2.5"
+                    style={card({ borderRadius: 12, borderLeft: `3px solid ${colorOf(d)}` })}>
+                    <div className="text-[12.5px] font-semibold leading-tight" style={{ color: C.text }}>{d.name || "Session"}</div>
+                    {gridKeyLifts(program, d, p.startWeek, model, nameOf).map((n, i) => (
+                      <div key={i} className="text-[11px] truncate mt-0.5" style={{ color: C.sub }}>{n}</div>
+                    ))}
+                  </button>
+                ))}
+              </div>
+            ))}
+          </div>
+        ))}
+      </div>
+    </div>
+  ) : (
+    <div className="space-y-3">
+      {model.phases.map(p => (
+        <div key={p.index} data-grid-phase={p.startWeek} className="rounded-2xl overflow-hidden" style={{ ...card({ borderRadius: 16 }), scrollMarginTop: 12 }}>
+          <div className="px-3.5 py-2.5" style={{ background: `${p.color}1F`, borderLeft: `4px solid ${p.color}` }}>
+            <div className="text-[15px] font-semibold" style={{ color: C.text, fontFamily: DISPLAY }}>{p.name}</div>
+            <div className="text-[11.5px]" style={{ color: C.sub }}>
+              Weeks {p.startWeek}–{p.endWeek}
+              {weeks.filter(w => w >= p.startWeek && w <= p.endWeek && model.deloads.has(w)).map(w => ` · Deload week ${w}`).join("")}
+            </div>
+          </div>
+          {model.days.map((d, i) => (
+            <button key={d.id} onClick={() => openIn(p.startWeek, d.id)} className="w-full flex items-start gap-3 px-3.5 py-2.5 text-left"
+              style={{ borderTop: i ? `1px solid ${C.border}` : "none" }}>
+              <div className="w-9 shrink-0 text-[11px] font-semibold pt-0.5" style={{ color: colorOf(d) }}>{weekdayHead(d.weekday)}</div>
+              <div className="min-w-0 flex-1">
+                <div className="text-[13.5px] font-semibold leading-tight" style={{ color: C.text }}>{d.name || "Session"}</div>
+                <div className="text-[11.5px] truncate mt-0.5" style={{ color: C.sub }}>{gridKeyLifts(program, d, p.startWeek, model, nameOf).join(" · ")}</div>
+              </div>
+              <ChevronRight size={16} className="shrink-0 mt-1" style={{ color: C.faint }} />
+            </button>
+          ))}
+        </div>
+      ))}
+    </div>
+  );
+
+  // ---- Weeks, Days and Exercises on a computer: Monday to Sunday ----
+  const restWidth = zoom === "weeks" ? "minmax(110px, 1fr)" : "64px";
+  const busyWidth = zoom === "weeks" ? "minmax(110px, 1fr)" : zoom === "days" ? "minmax(180px, 1fr)" : "minmax(200px, 1fr)";
+  const colTemplate = model.columns.map(c => (c.days.length ? busyWidth : restWidth)).join(" ");
+  const minWidth = 52 + model.columns.reduce((n, c) => n + (c.days.length ? (zoom === "weeks" ? 118 : zoom === "days" ? 188 : 208) : (zoom === "weeks" ? 118 : 72)), 0);
+  const wideRail = (w) => {
+    const p = model.phaseOf(w);
+    const now = w === model.nowWeek;
+    return (
+      <div className="shrink-0 rounded-lg flex flex-col items-center justify-start py-2.5 gap-2" style={{ width: 44, background: `${p?.color || C.sub}14`, borderLeft: `3px solid ${p?.color || C.sub}` }}>
+        <div className="text-[12.5px] font-semibold whitespace-nowrap" style={{ writingMode: "vertical-rl", transform: "rotate(180deg)", color: now ? C.orange : C.text }}>
+          Week {w}
+        </div>
+        {weekTags(w).map(t => (
+          <div key={t} className="text-[8.5px] uppercase tracking-wide font-semibold text-center leading-tight px-0.5" style={{ color: t === "This week" ? C.orange : C.sub }}>{t}</div>
+        ))}
       </div>
     );
-  }
-
-  const weeks = Array.from({ length: total }, (_, i) => i + 1);
-  const cols = `repeat(${days.length}, minmax(240px, 1fr))`;
-  return (
+  };
+  const wideCell = (w, col) => {
+    if (!col.days.length) {
+      return (
+        <div key={col.weekday || "any"} className="rounded-xl flex flex-col items-center pt-2.5 text-[11px]" style={{ color: C.faint, border: `1px dashed ${C.border}`, minHeight: zoom === "weeks" ? 52 : 80 }}>
+          <div>{weekdayHead(col.weekday)}</div>
+          {model.dateOf(w, col.weekday) && <div className="text-[10.5px]">{formatLogDate(model.dateOf(w, col.weekday))}</div>}
+          <div className="mt-1 uppercase tracking-[.12em] text-[9.5px]">Rest</div>
+        </div>
+      );
+    }
+    return (
+      <div key={col.weekday || "any"} className="space-y-2 min-w-0">
+        {col.days.map(d => (
+          <div key={d.id} data-grid-cell={`${w}:${d.id}`} style={{ scrollMarginTop: 12, scrollMarginLeft: 60 }}>
+            {zoom === "weeks" && (
+              <button onClick={() => openIn(w, d.id)} className="w-full text-left rounded-lg px-2.5 py-2"
+                style={{ background: `${colorOf(d)}1F`, borderLeft: `3px solid ${colorOf(d)}` }}>
+                <div className="text-[10.5px]" style={{ color: C.faint }}>{gridDateLabel(model, w, d.weekday)}</div>
+                <div className="text-[12.5px] font-semibold leading-tight" style={{ color: C.text, display: "-webkit-box", WebkitLineClamp: 2, WebkitBoxOrient: "vertical", overflow: "hidden" }}>{d.name || "Session"}</div>
+              </button>
+            )}
+            {zoom === "days" && (
+              <GridDayCompact day={d} week={w} program={program} model={model} nameOf={nameOf}
+                dateLabel={gridDateLabel(model, w, d.weekday)} color={colorOf(d)} onOpen={() => openIn(w, d.id)} />
+            )}
+            {zoom === "exercises" && (
+              <ProgramBoardDay day={d} week={w} {...shared} dateLabel={gridDateLabel(model, w, d.weekday)} color={colorOf(d)} />
+            )}
+          </div>
+        ))}
+      </div>
+    );
+  };
+  const wideWeeks = (
     <div className="overflow-x-auto pb-2">
-      <div style={{ minWidth: days.length * 252 }}>
+      <div style={{ minWidth }}>
         {weeks.map(w => (
-          <div key={w} className="mb-5">
-            <div className="text-[12.5px] font-semibold mb-2 sticky left-0" style={{ color: w === nowWeek ? C.orange : C.sub }}>{weekLabel(w)}</div>
-            <div className="grid gap-3 items-start" style={{ gridTemplateColumns: cols }}>
-              {days.map(d => <ProgramBoardDay key={d.id} day={d} week={w} {...shared} />)}
+          <div key={w} data-grid-week={w} className="flex gap-2 mb-3" style={{ scrollMarginTop: 12 }}>
+            {wideRail(w)}
+            <div className="grid gap-2 flex-1 items-start min-w-0" style={{ gridTemplateColumns: colTemplate }}>
+              {model.columns.map(col => wideCell(w, col))}
             </div>
           </div>
         ))}
       </div>
+    </div>
+  );
+
+  // ---- the same on a phone ----
+  const phoneWeekHead = (w) => {
+    const p = model.phaseOf(w);
+    const tags = weekTags(w);
+    return (
+      <div className="flex items-baseline justify-between gap-2 mb-2 pl-2.5" style={{ borderLeft: `3px solid ${p?.color || C.sub}` }}>
+        <div className="min-w-0">
+          <div className="text-[15px] font-semibold" style={{ color: w === model.nowWeek ? C.orange : C.text, fontFamily: DISPLAY }}>Week {w}</div>
+          <div className="text-[11px] truncate" style={{ color: C.sub }}>{[p?.name, ...tags].filter(Boolean).join(" · ")}</div>
+        </div>
+        {rangeText(w) && <div className="text-[11px] shrink-0 tabular-nums" style={{ color: C.faint }}>{rangeText(w)}</div>}
+      </div>
+    );
+  };
+  const phoneWeeksZoom = (
+    <div>
+      <div className="flex flex-col gap-1.5 mb-3">
+        {model.days.map(d => (
+          <div key={d.id} className="flex items-center gap-1.5 text-[11.5px] min-w-0" style={{ color: C.sub }}>
+            <span className="w-5 h-5 rounded-md shrink-0 flex items-center justify-center text-[10.5px] font-bold" style={{ background: `${colorOf(d)}2E`, border: `1px solid ${colorOf(d)}70`, color: C.text }}>{programDayNumber(program, d.id)}</span>
+            <span className="truncate">{d.name || "Session"}</span>
+          </div>
+        ))}
+      </div>
+      <div className="grid gap-1 mb-1.5" style={{ gridTemplateColumns: "40px repeat(7, minmax(0, 1fr))" }}>
+        <div />
+        {WEEKDAY_ORDER.map(wd => <div key={wd} className="text-center text-[10.5px] font-semibold" style={{ color: C.faint }}>{wd.slice(0, 1)}</div>)}
+      </div>
+      {weeks.map(w => {
+        const p = model.phaseOf(w);
+        const first = p && p.startWeek === w;
+        return (
+          <div key={w} data-grid-week={w} style={{ scrollMarginTop: 12 }}>
+            {first && model.phases.length > 1 && (
+              <div className="text-[11px] font-semibold mt-2.5 mb-1" style={{ color: p.color }}>{p.name}</div>
+            )}
+            <div className="grid gap-1 mb-1" style={{ gridTemplateColumns: "40px repeat(7, minmax(0, 1fr))" }}>
+              <div className="flex flex-col justify-center rounded-md pl-1.5" style={{ borderLeft: `3px solid ${p?.color || C.sub}` }}>
+                <div className="text-[11.5px] font-semibold" style={{ color: w === model.nowWeek ? C.orange : C.text }}>W{w}</div>
+                {model.deloads.has(w) && <div className="text-[8.5px] uppercase tracking-wide" style={{ color: C.faint }}>Deload</div>}
+              </div>
+              {WEEKDAY_ORDER.map(wd => {
+                const ds = (model.columns.find(c => c.weekday === wd)?.days) || [];
+                const d = ds[0];
+                const date = model.dateOf(w, wd);
+                return (
+                  <button key={wd} disabled={!d} onClick={() => d && openIn(w, d.id)}
+                    aria-label={d ? `${d.name}, week ${w}` : `Rest, week ${w}`}
+                    className="rounded-md flex flex-col items-center justify-center min-w-0 px-0.5"
+                    style={{ height: 46, background: d ? `${colorOf(d)}2E` : "transparent", border: `1px solid ${d ? colorOf(d) + "70" : C.border}` }}>
+                    {date && <span className="text-[9px] tabular-nums" style={{ color: C.faint }}>{Number(date.slice(8))}</span>}
+                    <span className="text-[13px] font-bold leading-tight" style={{ color: d ? C.text : C.faint }}>
+                      {d ? programDayNumber(program, d.id) : ""}{ds.length > 1 ? "+" : ""}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        );
+      })}
+    </div>
+  );
+  const phoneDaysZoom = (
+    <div>
+      {weeks.map(w => (
+        <div key={w} data-grid-week={w} className="mb-5" style={{ scrollMarginTop: 12 }}>
+          {phoneWeekHead(w)}
+          <div className="grid grid-cols-2 gap-2 items-start">
+            {model.days.map(d => (
+              <div key={d.id} data-grid-cell={`${w}:${d.id}`} className="min-w-0">
+                <GridDayCompact day={d} week={w} program={program} model={model} nameOf={nameOf}
+                  dateLabel={gridDateLabel(model, w, d.weekday)} color={colorOf(d)} onOpen={() => openIn(w, d.id)} />
+              </div>
+            ))}
+          </div>
+        </div>
+      ))}
+    </div>
+  );
+  const phoneExercisesZoom = (
+    <div>
+      {weeks.map(w => (
+        <div key={w} data-grid-week={w} className="mb-5" style={{ scrollMarginTop: 12 }}>
+          {phoneWeekHead(w)}
+          <div className="flex gap-2.5 overflow-x-auto snap-x snap-mandatory pb-1.5 items-start" style={{ scrollbarWidth: "none" }}>
+            {model.days.map(d => (
+              <div key={d.id} data-grid-cell={`${w}:${d.id}`} className="snap-start shrink-0" style={{ width: model.days.length > 1 ? "min(84%, 330px)" : "100%" }}>
+                <ProgramBoardDay day={d} week={w} {...shared} dateLabel={gridDateLabel(model, w, d.weekday)} color={colorOf(d)} />
+              </div>
+            ))}
+          </div>
+          {model.days.length > 1 && (
+            <div className="text-[10.5px] mt-0.5" style={{ color: C.faint }}>{model.days.length} sessions · swipe for the rest of the week</div>
+          )}
+        </div>
+      ))}
+    </div>
+  );
+
+  const body = zoom === "blocks" ? blocksView
+    : wide ? wideWeeks
+    : zoom === "weeks" ? phoneWeeksZoom
+    : zoom === "days" ? phoneDaysZoom
+    : phoneExercisesZoom;
+
+  if (full) {
+    return (
+      <div role="dialog" aria-label={`${program.name || "Program"}, full screen`}
+        className="fixed inset-0 z-[48] flex"
+        style={{ background: C.bg, paddingTop: "env(safe-area-inset-top)", paddingBottom: "var(--ai-pad-bottom, 0px)", paddingRight: "var(--ai-pad-right, 0px)" }}>
+        <div className="flex-1 min-w-0 flex flex-col">
+          <div className="shrink-0 px-4 pt-3" style={{ borderBottom: `1px solid ${C.border}` }}>
+            <div className="text-[16px] font-semibold truncate mb-2" style={{ color: C.text, fontFamily: DISPLAY }}>{program.name || "Program"}</div>
+            {toolbar}
+            {phaseBand}
+          </div>
+          <div ref={rootRef} className="flex-1 min-h-0 overflow-auto px-4 pt-3 pb-24">{body}</div>
+        </div>
+        {docked && (
+          <div className="shrink-0 flex flex-col min-h-0" style={{ width: 380, borderLeft: `1px solid ${C.border}`, background: C.panel }}>
+            {aside}
+          </div>
+        )}
+      </div>
+    );
+  }
+
+  return (
+    <div>
+      {toolbar}
+      {phaseBand}
+      <div ref={rootRef}>{body}</div>
     </div>
   );
 }
@@ -28847,6 +29267,16 @@ function assistantOptions(state, isCoach) {
 function AIAssistant({ state, setState, view, navParam, isCoach, userId }) {
   const [open, setOpen] = useState(false);
   const [pick, setPick] = useState(null);
+  // The program on screen (10 Dec): a grid tells the AI which program it is
+  // showing, so the AI works on that one, templates included.
+  const [focus, setFocus] = useState(null);
+  useEffect(() => {
+    const onFocus = (e) => setFocus(e.detail || null);
+    const onOpen = () => setOpen(true);
+    window.addEventListener("tb-ai-focus", onFocus);
+    window.addEventListener("tb-ai-open", onOpen);
+    return () => { window.removeEventListener("tb-ai-focus", onFocus); window.removeEventListener("tb-ai-open", onOpen); };
+  }, []);
   // Isaiah, 9 Dec: "If I can't see it, how can I adjust it?" The chat covered
   // the program. On a phone it now takes the lower half and the program stays
   // in view above it, scrolling as usual; a handle gives the chat the whole
@@ -28879,8 +29309,13 @@ function AIAssistant({ state, setState, view, navParam, isCoach, userId }) {
   }, [open, tall, wide]);
   if (!userId || ASSISTANT_HIDDEN_ON.has(view)) return null;
   const options = assistantOptions(state, isCoach);
+  if (focus?.programId && !options.some(o => o.program.id === focus.programId)) {
+    const p = (state.programs || []).find(x => x.id === focus.programId);
+    if (p) options.push({ key: "focus", label: "This program", program: p, readOnly: !isCoach && !!state.me?.coachId });
+  }
+  const onScreen = options.find(o => o.program.id === focus?.programId)?.key || null;
   const fromScreen = view === "coach-athlete-detail" && options.some(o => o.key === navParam) ? navParam : null;
-  const current = options.find(o => o.key === (pick || fromScreen)) || options[0] || null;
+  const current = options.find(o => o.key === (pick || onScreen || fromScreen)) || options[0] || null;
   const close = () => { setOpen(false); setPick(null); setTall(false); };
 
   const button = (
@@ -28898,7 +29333,8 @@ function AIAssistant({ state, setState, view, navParam, isCoach, userId }) {
       <Sparkles size={19} /> AI
     </button>
   );
-  if (!open) return button;
+  // In full screen on a computer the chat is already docked beside the grid.
+  if (!open) return focus?.docked ? null : button;
 
   const picker = options.length > 1 ? (
     <div className="px-4 pt-3 pb-2 shrink-0" style={{ background: C.panel, borderBottom: `1px solid ${C.border}` }}>
@@ -29521,13 +29957,13 @@ function BoardAddExercise({ target, program, state, setState, onClose }) {
 // opened from the button above the board.
 function ProgramBoardWithAI({ state, setState, program, authorId, onExerciseClick, onEditDay, editable = false }) {
   const wide = useIsWide();
-  const [open, setOpen] = useState(false);
   const [editing, setEditing] = useState(null);
   const [adding, setAdding] = useState(null);
   const board = (
     <>
       <ProgramBoard program={program} exercises={state.exercises} onExerciseClick={onExerciseClick} onEditDay={onEditDay}
-        onEditExercise={editable ? setEditing : null} onAddExercise={editable ? setAdding : null} />
+        onEditExercise={editable ? setEditing : null} onAddExercise={editable ? setAdding : null}
+        aside={<AdjustChat state={state} setState={setState} program={program} authorId={authorId} />} />
       {editable && (<>
         <BoardExerciseEditor target={editing} program={program} state={state} setState={setState}
           onClose={() => setEditing(null)} onShow={onExerciseClick} />
@@ -29549,15 +29985,12 @@ function ProgramBoardWithAI({ state, setState, program, authorId, onExerciseClic
     );
   }
 
+  // On a phone this opens the same AI panel as the AI button, on the lower
+  // half of the screen, so the program stays in view while it changes.
   return (
     <div>
-      <Btn className="w-full mb-3" icon={Sparkles} onClick={() => setOpen(true)}>Adjust with AI</Btn>
+      <Btn className="w-full mb-3" icon={Sparkles} onClick={() => window.dispatchEvent(new CustomEvent("tb-ai-open"))}>Adjust with AI</Btn>
       {board}
-      {open && (
-        <div className="fixed inset-0 z-50 flex flex-col" style={{ background: C.panel, paddingTop: "env(safe-area-inset-top)" }}>
-          <AdjustChat state={state} setState={setState} program={program} authorId={authorId} onClose={() => setOpen(false)} compact />
-        </div>
-      )}
     </div>
   );
 }
