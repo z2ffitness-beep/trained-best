@@ -28519,7 +28519,7 @@ function ProgramBoardDay({ day, week, program, plan, authored, exById, onExercis
                   {img ? <img src={img} alt="" loading="lazy" className="w-full h-full object-contain" /> : <Dumbbell size={13} style={{ color: C.faint }} />}
                 </div>
                 <div className="min-w-0 flex-1">
-                  <div className="text-[13px] font-medium leading-snug truncate" style={{ color: C.text }}>{name}</div>
+                  <div className="text-[13px] font-medium leading-snug break-words" style={{ color: C.text }}>{name}</div>
                   <div className="text-[11px] tabular-nums" style={{ color: C.sub }}>{x.sets}×{x.reps}</div>
                   {x.note && <div className="text-[11px] italic truncate" style={{ color: C.faint }}>{x.note}</div>}
                 </div>
@@ -28654,6 +28654,44 @@ function GridDayCompact({ day, week, program, model, nameOf, dateLabel, color, o
   );
 }
 
+// A sideways scroll that says so. A Mac hides scrollbars, so a week wider
+// than the screen just looked cut off (Isaiah, 10 Dec). When anything is off
+// to the side, a fade and a "More days" button show at that edge.
+function GridScroller({ children }) {
+  const ref = useRef(null);
+  const [edges, setEdges] = useState({ left: false, right: false });
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return undefined;
+    const check = () => setEdges({ left: el.scrollLeft > 4, right: el.scrollLeft + el.clientWidth < el.scrollWidth - 4 });
+    check();
+    el.addEventListener("scroll", check, { passive: true });
+    const ro = typeof ResizeObserver !== "undefined" ? new ResizeObserver(check) : null;
+    ro?.observe(el);
+    if (el.firstElementChild) ro?.observe(el.firstElementChild);
+    return () => { el.removeEventListener("scroll", check); ro?.disconnect(); };
+  }, []);
+  const by = (dir) => ref.current?.scrollBy({ left: dir * ref.current.clientWidth * 0.7, behavior: "smooth" });
+  const hint = (side) => (
+    <div className="absolute top-0 bottom-2 flex items-start pt-3 pointer-events-none z-[1]"
+      style={{ [side]: 0, width: 72, justifyContent: side === "right" ? "flex-end" : "flex-start",
+        background: `linear-gradient(to ${side}, transparent, ${C.bg})` }}>
+      <button onClick={() => by(side === "right" ? 1 : -1)} aria-label={side === "right" ? "More days" : "Earlier days"}
+        className="pointer-events-auto rounded-full flex items-center gap-1 text-[12px] font-semibold shadow-lg whitespace-nowrap"
+        style={{ height: 34, padding: side === "right" ? "0 10px 0 12px" : "0 12px 0 10px", background: C.panel, border: `1px solid ${C.border}`, color: C.text }}>
+        {side === "right" ? <>More days <ChevronRight size={15} /></> : <><ChevronLeft size={15} /></>}
+      </button>
+    </div>
+  );
+  return (
+    <div className="relative">
+      <div ref={ref} className="overflow-x-auto pb-2">{children}</div>
+      {edges.left && hint("left")}
+      {edges.right && hint("right")}
+    </div>
+  );
+}
+
 function ProgramBoard({ program, exercises, onExerciseClick, onEditDay, onEditExercise = null, onAddExercise = null, aside = null }) {
   const wide = useIsWide();
   const [zoom, setZoomRaw] = useState(readGridZoom);
@@ -28767,7 +28805,7 @@ function ProgramBoard({ program, exercises, onExerciseClick, onEditDay, onEditEx
 
   // ---- Blocks ----
   const blocksView = wide ? (
-    <div className="overflow-x-auto pb-2">
+    <GridScroller>
       <div style={{ minWidth: 190 + model.columns.length * 150 }}>
         <div className="grid gap-2 mb-2" style={{ gridTemplateColumns: `180px repeat(${model.columns.length}, minmax(140px, 1fr))` }}>
           <div />
@@ -28804,7 +28842,7 @@ function ProgramBoard({ program, exercises, onExerciseClick, onEditDay, onEditEx
           </div>
         ))}
       </div>
-    </div>
+    </GridScroller>
   ) : (
     <div className="space-y-3">
       {model.phases.map(p => (
@@ -28833,10 +28871,13 @@ function ProgramBoard({ program, exercises, onExerciseClick, onEditDay, onEditEx
   );
 
   // ---- Weeks, Days and Exercises on a computer: Monday to Sunday ----
-  const restWidth = zoom === "weeks" ? "minmax(110px, 1fr)" : "64px";
-  const busyWidth = zoom === "weeks" ? "minmax(110px, 1fr)" : zoom === "days" ? "minmax(180px, 1fr)" : "minmax(200px, 1fr)";
-  const colTemplate = model.columns.map(c => (c.days.length ? busyWidth : restWidth)).join(" ");
-  const minWidth = 52 + model.columns.reduce((n, c) => n + (c.days.length ? (zoom === "weeks" ? 118 : zoom === "days" ? 188 : 208) : (zoom === "weeks" ? 118 : 72)), 0);
+  // Isaiah, 10 Dec: on the page, beside the chat, the week ran off the right
+  // edge and the last sessions looked cut off. On the page the columns now
+  // shrink to fit the width; full screen gives them more room.
+  const busyMin = zoom === "weeks" ? (full ? 110 : 92) : zoom === "days" ? (full ? 180 : 140) : (full ? 200 : 150);
+  const restMin = zoom === "weeks" ? busyMin : 56;
+  const colTemplate = model.columns.map(c => (c.days.length ? `minmax(${busyMin}px, 1fr)` : `${restMin}px`)).join(" ");
+  const minWidth = 52 + model.columns.reduce((n, c) => n + (c.days.length ? busyMin : restMin) + 8, 0);
   const wideRail = (w) => {
     const p = model.phaseOf(w);
     const now = w === model.nowWeek;
@@ -28885,7 +28926,7 @@ function ProgramBoard({ program, exercises, onExerciseClick, onEditDay, onEditEx
     );
   };
   const wideWeeks = (
-    <div className="overflow-x-auto pb-2">
+    <GridScroller>
       <div style={{ minWidth }}>
         {weeks.map(w => (
           <div key={w} data-grid-week={w} className="flex gap-2 mb-3" style={{ scrollMarginTop: 12 }}>
@@ -28896,7 +28937,7 @@ function ProgramBoard({ program, exercises, onExerciseClick, onEditDay, onEditEx
           </div>
         ))}
       </div>
-    </div>
+    </GridScroller>
   );
 
   // ---- the same on a phone ----
@@ -29974,22 +30015,13 @@ function ProgramBoardWithAI({ state, setState, program, authorId, onExerciseClic
   );
   if (!program || !(program.days || []).length) return board;
 
-  if (wide) {
-    return (
-      <div className="grid gap-4 items-start" style={{ gridTemplateColumns: "minmax(0, 1fr) 360px" }}>
-        <div className="min-w-0">{board}</div>
-        <div className="rounded-2xl overflow-hidden sticky top-4" style={{ ...card({ borderRadius: 16 }), height: "min(78vh, 720px)" }}>
-          <AdjustChat state={state} setState={setState} program={program} authorId={authorId} />
-        </div>
-      </div>
-    );
-  }
-
-  // On a phone this opens the same AI panel as the AI button, on the lower
-  // half of the screen, so the program stays in view while it changes.
+  // Opens the same AI panel as the AI button: on a phone the lower half of the
+  // screen, on a computer a panel on the right that the page makes room for.
+  // The grid gets the page's full width (Isaiah, 10 Dec: beside a chat column
+  // the week was cut off); full screen docks the chat beside it instead.
   return (
     <div>
-      <Btn className="w-full mb-3" icon={Sparkles} onClick={() => window.dispatchEvent(new CustomEvent("tb-ai-open"))}>Adjust with AI</Btn>
+      <Btn className={wide ? "mb-3" : "w-full mb-3"} icon={Sparkles} onClick={() => window.dispatchEvent(new CustomEvent("tb-ai-open"))}>Adjust with AI</Btn>
       {board}
     </div>
   );

@@ -98,6 +98,12 @@ test("the AI works on the program on screen, templates included", () => {
   assert.ok(src.includes('const onScreen = options.find(o => o.program.id === focus?.programId)?.key || null;'));
   assert.ok(src.includes('options.push({ key: "focus", label: "This program", program: p'));
 });
+test("on a computer the week fits the page, and says when there is more to the side", () => {
+  assert.ok(!src.includes('gridTemplateColumns: "minmax(0, 1fr) 360px"'));
+  assert.ok(src.includes('const colTemplate = model.columns.map(c => (c.days.length ? `minmax(${busyMin}px, 1fr)` : `${restMin}px`)).join(" ");'));
+  assert.ok(src.includes('aria-label={side === "right" ? "More days" : "Earlier days"}'));
+  assert.ok(src.includes("<GridScroller>"));
+});
 test("on a phone, Adjust with AI keeps the program in view", () => {
   assert.ok(src.includes('onClick={() => window.dispatchEvent(new CustomEvent("tb-ai-open"))}>Adjust with AI</Btn>'));
   assert.ok(!src.includes('onClose={() => setOpen(false)} compact />'));
