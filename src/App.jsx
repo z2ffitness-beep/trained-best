@@ -28586,9 +28586,17 @@ function programGridModel(program, today = todayISO()) {
   const authored = programHasWeeklyPlan(program);
   const plan = buildProgramPlan(program?.weeks);
   const deloads = new Set(authored ? authoredDeloadWeeks(program) : (plan.deloadWeeks || []));
-  const days = boardDayOrder(program?.days);
-  const columns = WEEKDAY_ORDER.map(wd => ({ weekday: wd, days: days.filter(d => d.weekday === wd) }));
-  const unscheduled = days.filter(d => !WEEKDAY_ORDER.includes(d.weekday));
+  const startRaw = program?.startedOn || program?.started_on;
+  const start = startRaw ? String(startRaw).slice(0, 10) : null;
+  // Each row is one program week, so it starts on the day the program
+  // started (Isaiah, 18 Dec: a Tuesday start showed Mon Jan 4 before Tue Dec
+  // 29). Monday first when the program starts on a Monday or has no date.
+  const first = start ? Math.max(0, WEEKDAY_ORDER.indexOf(weekdayOfISO(start))) : 0;
+  const order = [...WEEKDAY_ORDER.slice(first), ...WEEKDAY_ORDER.slice(0, first)];
+  const sorted = boardDayOrder(program?.days);
+  const unscheduled = sorted.filter(d => !WEEKDAY_ORDER.includes(d.weekday));
+  const days = [...order.flatMap(wd => sorted.filter(d => d.weekday === wd)), ...unscheduled];
+  const columns = order.map(wd => ({ weekday: wd, days: days.filter(d => d.weekday === wd) }));
   if (unscheduled.length) columns.push({ weekday: null, days: unscheduled });
   const blocks = programBlocks(program);
   const phases = blocks.map((b, i) => ({
@@ -28597,8 +28605,6 @@ function programGridModel(program, today = todayISO()) {
     color: PHASE_COLORS[i % PHASE_COLORS.length],
   }));
   const phaseOf = (w) => phases.find(p => w >= p.startWeek && w <= p.endWeek) || phases[phases.length - 1] || null;
-  const startRaw = program?.startedOn || program?.started_on;
-  const start = startRaw ? String(startRaw).slice(0, 10) : null;
   // The date a weekday falls on in a program week. Weeks are the same 7-day
   // blocks from the start date that programWeekFor counts, so the date shown
   // is the one that gets this week's numbers.
@@ -28613,7 +28619,20 @@ function programGridModel(program, today = todayISO()) {
   };
   const weekRange = (w) => (start ? [addDaysISO(start, (w - 1) * 7), addDaysISO(start, (w - 1) * 7 + 6)] : null);
   const nowWeek = start && programRunsOn(program, today) ? programWeekFor(program, today) : null;
-  return { total, authored, plan, deloads, days, columns, phases, phaseOf, dateOf, weekRange, nowWeek, start };
+  // Where a new month begins (Isaiah, 18 Dec: "a very clear transition when
+  // the program goes into a new month"). Week 1 opens with its month; any
+  // later week holding a 1st opens the month that 1st starts.
+  const monthOf = (w) => {
+    if (!start) return null;
+    const r = weekRange(w);
+    if (w === 1) return { iso: r[0], first: false };
+    for (let k = 0; k < 7; k++) {
+      const d = addDaysISO(r[0], k);
+      if (d.slice(8) === "01") return { iso: d, first: true };
+    }
+    return null;
+  };
+  return { total, authored, plan, deloads, days, columns, order, phases, phaseOf, dateOf, weekRange, monthOf, nowWeek, start };
 }
 
 // The first few movements a session is built on that week: power and main
@@ -28892,20 +28911,45 @@ function ProgramBoard({ program, exercises, onExerciseClick, onEditDay, onEditEx
       </div>
     );
   };
+  // ---- new months: a banner above the week, a marker on the 1st ----
+  const monthName = (iso, opts = { month: "long" }) => new Date(iso + "T00:00:00").toLocaleDateString("en-US", opts);
+  const isFirstOfMonth = (w, wd) => (model.dateOf(w, wd) || "").slice(8) === "01";
+  const monthBanner = (w, small = false) => {
+    const m = model.monthOf(w);
+    if (!m) return null;
+    return (
+      <div className={`flex items-center gap-3 ${small ? "mt-3 mb-1.5" : "mt-3 mb-3"}`} data-grid-month={m.iso.slice(0, 7)}>
+        <div className={`${small ? "text-[15px]" : "text-[20px]"} font-bold whitespace-nowrap`} style={{ color: C.text, fontFamily: DISPLAY }}>
+          {monthName(m.iso, { month: "long", year: "numeric" })}
+        </div>
+        {m.first && (
+          <div className="text-[11.5px] whitespace-nowrap" style={{ color: C.sub }}>starts {weekdayOfISO(m.iso).slice(0, 3)}, {formatLogDate(m.iso)}</div>
+        )}
+        <div className="flex-1 rounded-full" style={{ height: 2, background: C.orange }} />
+      </div>
+    );
+  };
+  const monthPill = (w, wd) => (isFirstOfMonth(w, wd) ? (
+    <div className="flex items-center gap-1.5 mb-1 text-[10.5px] font-bold uppercase tracking-[.12em]" style={{ color: C.orange }}>
+      <span className="w-1.5 h-1.5 rounded-full" style={{ background: C.orange }} />{monthName(model.dateOf(w, wd))} starts
+    </div>
+  ) : null);
   const wideCell = (w, col) => {
     if (!col.days.length) {
+      const first = isFirstOfMonth(w, col.weekday);
       return (
-        <div key={col.weekday || "any"} className="rounded-xl flex flex-col items-center pt-2.5 text-[11px]" style={{ color: C.faint, border: `1px dashed ${C.border}`, minHeight: zoom === "weeks" ? 52 : 80 }}>
+        <div key={col.weekday || "any"} className="rounded-xl flex flex-col items-center pt-2.5 text-[11px]" style={{ color: first ? C.orange : C.faint, border: `1px dashed ${first ? C.orange : C.border}`, minHeight: zoom === "weeks" ? 52 : 80 }}>
           <div>{weekdayHead(col.weekday)}</div>
-          {model.dateOf(w, col.weekday) && <div className="text-[10.5px]">{formatLogDate(model.dateOf(w, col.weekday))}</div>}
+          {model.dateOf(w, col.weekday) && <div className={`text-[10.5px] ${first ? "font-bold" : ""}`}>{formatLogDate(model.dateOf(w, col.weekday))}</div>}
           <div className="mt-1 uppercase tracking-[.12em] text-[9.5px]">Rest</div>
         </div>
       );
     }
     return (
       <div key={col.weekday || "any"} className="space-y-2 min-w-0">
-        {col.days.map(d => (
+        {col.days.map((d, i) => (
           <div key={d.id} data-grid-cell={`${w}:${d.id}`} style={{ scrollMarginTop: 12, scrollMarginLeft: 60 }}>
+            {i === 0 && monthPill(w, d.weekday)}
             {zoom === "weeks" && (
               <button onClick={() => openIn(w, d.id)} className="w-full text-left rounded-lg px-2.5 py-2"
                 style={{ background: `${colorOf(d)}1F`, borderLeft: `3px solid ${colorOf(d)}` }}>
@@ -28929,11 +28973,14 @@ function ProgramBoard({ program, exercises, onExerciseClick, onEditDay, onEditEx
     <GridScroller>
       <div style={{ minWidth }}>
         {weeks.map(w => (
-          <div key={w} data-grid-week={w} className="flex gap-2 mb-3" style={{ scrollMarginTop: 12 }}>
+          <div key={w} data-grid-week={w} style={{ scrollMarginTop: 12 }}>
+          {monthBanner(w)}
+          <div className="flex gap-2 mb-3">
             {wideRail(w)}
             <div className="grid gap-2 flex-1 items-start min-w-0" style={{ gridTemplateColumns: colTemplate }}>
               {model.columns.map(col => wideCell(w, col))}
             </div>
+          </div>
           </div>
         ))}
       </div>
@@ -28966,13 +29013,14 @@ function ProgramBoard({ program, exercises, onExerciseClick, onEditDay, onEditEx
       </div>
       <div className="grid gap-1 mb-1.5" style={{ gridTemplateColumns: "40px repeat(7, minmax(0, 1fr))" }}>
         <div />
-        {WEEKDAY_ORDER.map(wd => <div key={wd} className="text-center text-[10.5px] font-semibold" style={{ color: C.faint }}>{wd.slice(0, 1)}</div>)}
+        {model.order.map(wd => <div key={wd} className="text-center text-[10.5px] font-semibold" style={{ color: C.faint }}>{wd.slice(0, 1)}</div>)}
       </div>
       {weeks.map(w => {
         const p = model.phaseOf(w);
         const first = p && p.startWeek === w;
         return (
           <div key={w} data-grid-week={w} style={{ scrollMarginTop: 12 }}>
+            {monthBanner(w, true)}
             {first && model.phases.length > 1 && (
               <div className="text-[11px] font-semibold mt-2.5 mb-1" style={{ color: p.color }}>{p.name}</div>
             )}
@@ -28981,16 +29029,19 @@ function ProgramBoard({ program, exercises, onExerciseClick, onEditDay, onEditEx
                 <div className="text-[11.5px] font-semibold" style={{ color: w === model.nowWeek ? C.orange : C.text }}>W{w}</div>
                 {model.deloads.has(w) && <div className="text-[8.5px] uppercase tracking-wide" style={{ color: C.faint }}>Deload</div>}
               </div>
-              {WEEKDAY_ORDER.map(wd => {
+              {model.order.map(wd => {
                 const ds = (model.columns.find(c => c.weekday === wd)?.days) || [];
                 const d = ds[0];
                 const date = model.dateOf(w, wd);
+                const newMonth = isFirstOfMonth(w, wd);
                 return (
                   <button key={wd} disabled={!d} onClick={() => d && openIn(w, d.id)}
                     aria-label={d ? `${d.name}, week ${w}` : `Rest, week ${w}`}
                     className="rounded-md flex flex-col items-center justify-center min-w-0 px-0.5"
-                    style={{ height: 46, background: d ? `${colorOf(d)}2E` : "transparent", border: `1px solid ${d ? colorOf(d) + "70" : C.border}` }}>
-                    {date && <span className="text-[9px] tabular-nums" style={{ color: C.faint }}>{Number(date.slice(8))}</span>}
+                    style={{ height: 46, background: d ? `${colorOf(d)}2E` : "transparent", border: newMonth ? `2px solid ${C.orange}` : `1px solid ${d ? colorOf(d) + "70" : C.border}` }}>
+                    {date && (newMonth
+                      ? <span className="text-[9px] font-bold uppercase" style={{ color: C.orange }}>{monthName(date, { month: "short" })} 1</span>
+                      : <span className="text-[9px] tabular-nums" style={{ color: C.faint }}>{Number(date.slice(8))}</span>)}
                     <span className="text-[13px] font-bold leading-tight" style={{ color: d ? C.text : C.faint }}>
                       {d ? programDayNumber(program, d.id) : ""}{ds.length > 1 ? "+" : ""}
                     </span>
@@ -29007,10 +29058,12 @@ function ProgramBoard({ program, exercises, onExerciseClick, onEditDay, onEditEx
     <div>
       {weeks.map(w => (
         <div key={w} data-grid-week={w} className="mb-5" style={{ scrollMarginTop: 12 }}>
+          {monthBanner(w)}
           {phoneWeekHead(w)}
           <div className="grid grid-cols-2 gap-2 items-start">
             {model.days.map(d => (
               <div key={d.id} data-grid-cell={`${w}:${d.id}`} className="min-w-0">
+                {monthPill(w, d.weekday)}
                 <GridDayCompact day={d} week={w} program={program} model={model} nameOf={nameOf}
                   dateLabel={gridDateLabel(model, w, d.weekday)} color={colorOf(d)} onOpen={() => openIn(w, d.id)} />
               </div>
@@ -29024,10 +29077,12 @@ function ProgramBoard({ program, exercises, onExerciseClick, onEditDay, onEditEx
     <div>
       {weeks.map(w => (
         <div key={w} data-grid-week={w} className="mb-5" style={{ scrollMarginTop: 12 }}>
+          {monthBanner(w)}
           {phoneWeekHead(w)}
           <div className="flex gap-2.5 overflow-x-auto snap-x snap-mandatory pb-1.5 items-start" style={{ scrollbarWidth: "none" }}>
             {model.days.map(d => (
               <div key={d.id} data-grid-cell={`${w}:${d.id}`} className="snap-start shrink-0" style={{ width: model.days.length > 1 ? "min(84%, 330px)" : "100%" }}>
+                {monthPill(w, d.weekday)}
                 <ProgramBoardDay day={d} week={w} {...shared} dateLabel={gridDateLabel(model, w, d.weekday)} color={colorOf(d)} />
               </div>
             ))}

@@ -71,6 +71,22 @@ test("every day shows its date, counted the way the workout screen counts weeks"
   assert.equal(mr.dateOf(1, "Monday"), "2026-12-21");
   assert.equal(H.programWeekFor(r, mr.dateOf(1, "Monday")), 1);
 });
+test("a week starts on the day the program started, so dates run in order", () => {
+  const m = H.programGridModel({ ...isaiah(), started_on: "2026-12-15" }, "2026-12-10");
+  assert.equal(m.columns[0].weekday, "Tuesday");
+  assert.equal(m.columns[6].weekday, "Monday");
+  const dates = m.columns.map(c => m.dateOf(3, c.weekday));
+  assert.deepEqual(dates, [...dates].sort());
+  assert.deepEqual(m.days.map(d => d.weekday), ["Tuesday", "Thursday", "Sunday", "Monday"]);
+});
+test("a new month is marked where it starts", () => {
+  const m = H.programGridModel({ ...isaiah(), started_on: "2026-12-15" }, "2026-12-10");
+  assert.deepEqual(m.monthOf(1), { iso: "2026-12-15", first: false });
+  assert.equal(m.monthOf(2), null);
+  assert.deepEqual(m.monthOf(3), { iso: "2027-01-01", first: true });
+  assert.deepEqual(m.monthOf(7), { iso: "2027-02-01", first: true });
+  assert.ok(src.includes("{monthBanner(w)}") && src.includes("{i === 0 && monthPill(w, d.weekday)}"));
+});
 test("'This week' only while the program is running", () => {
   assert.equal(H.programGridModel(isaiah(), "2026-12-10").nowWeek, null);
   assert.equal(H.programGridModel(isaiah(), "2027-01-20").nowWeek, 6);
