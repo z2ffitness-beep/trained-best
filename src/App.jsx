@@ -26892,8 +26892,16 @@ function inAppBrowser() {
   return /Instagram|FBAN|FBAV|FB_IAB|Messenger|GSA\/|CriOS|FxiOS|EdgiOS|Snapchat|TikTok|Line\//.test(ua);
 }
 
+// Required for clients (Isaiah, 20 Dec): "it gets notifications active pretty
+// much no matter what... part of the sign up process." Clients went quiet and
+// he had to text them to open the app. A client can't skip this any more.
+// The only ways past without notifications are a phone that can't do them, or
+// turning them on failing for a reason that isn't theirs (so a fault of ours
+// never locks anybody out). Coaches can still skip.
 function PhoneSetupGate({ userId, forCoach = false }) {
   const { support, status, busy, err, turnOn } = usePhonePush(userId);
+  const [failed, setFailed] = useState(0);
+  useEffect(() => { if (err) setFailed(n => n + 1); }, [err]);
   const [skipped, setSkipped] = useState(() => {
     try { return sessionStorage.getItem(PHONE_GATE_SKIP_KEY) === "1"; } catch { return false; }
   });
@@ -26911,6 +26919,8 @@ function PhoneSetupGate({ userId, forCoach = false }) {
     setSkipped(true);
   };
   const installed = isInstalled();
+  // Who may get past without notifications on.
+  const canSkip = forCoach || (support !== "ok" && status !== "blocked" && !(kind === "ios" && !installed)) || failed >= 2;
   const getList = forCoach
     ? ["A client messages you", "A client finishes a session", "Who's training today, and who missed"]
     : ["Your session, on training days", "Messages from your coach", "A nudge if you miss a day"];
@@ -27006,7 +27016,7 @@ function PhoneSetupGate({ userId, forCoach = false }) {
       className="fixed inset-0 z-[60] overflow-y-auto"
       style={{ background: C.bg, paddingTop: "max(env(safe-area-inset-top), 20px)", paddingBottom: "max(env(safe-area-inset-bottom), 20px)" }}>
       <div className="max-w-md mx-auto px-5 pt-6 pb-28 flex flex-col relative">
-        {status !== "on" && (
+        {status !== "on" && forCoach && (
           <button type="button" onClick={skip} className="absolute right-3 top-3 text-[13px] font-semibold py-2 px-3" style={{ color: C.faint }}>
             Skip for now
           </button>
@@ -27017,6 +27027,17 @@ function PhoneSetupGate({ userId, forCoach = false }) {
         <div className="text-[12px] uppercase tracking-[.16em] font-semibold mb-1" style={{ color: C.blue }}>Set up your phone</div>
         <h2 className="text-[24px] font-bold mb-4" style={{ fontFamily: DISPLAY, color: C.text, lineHeight: 1.2 }}>{heading}</h2>
         {body}
+        {status !== "on" && !forCoach && (
+          canSkip ? (
+            <button type="button" onClick={skip} className="mt-6 text-[13px] font-semibold py-2 self-center" style={{ color: C.faint }}>
+              {failed >= 2 ? "Still not working? Continue for now" : "Continue without notifications"}
+            </button>
+          ) : (
+            <p className="mt-6 text-[13px] text-center" style={{ color: C.faint }}>
+              Your coach needs this on to coach you in the app. It's the last step.
+            </p>
+          )
+        )}
       </div>
       {showArrow && (
         <div className="fixed left-1/2 -translate-x-1/2 flex flex-col items-center pointer-events-none"
