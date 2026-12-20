@@ -21,6 +21,7 @@ const ROOTS = [
   "applyAdjustOps", "validateAdjustedProgram", "adjustDiff", "buildAdjustMessages",
   "ADJUST_SYSTEM", "ADJUST_READ_ONLY", "claimsAChange", "parseAIJson",
   "buildDaysWithExerciseIds", "denormalizeDays", "newAdjustId", "MODEL_PROGRAM",
+  "photoMark", "photoRequestText", "MAX_CHAT_PHOTOS",
 ];
 
 // Every top-level function and const in App.jsx, by name.

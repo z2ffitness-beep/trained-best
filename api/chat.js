@@ -58,6 +58,17 @@ export const FALLBACK_MODEL = "claude-sonnet-4-6";
 // repair-truncated-JSON step at all — and why that step kept failing.
 export const MAX_TOKENS_CEILING = 32000;
 export const MAX_BODY_BYTES = 100_000;
+// Photos sent to the AI (20 Dec) are counted apart from the text: up to about
+// 3.6 MB of them, under the 4.5 MB a request to the server can carry.
+export const MAX_IMAGE_BYTES = 3_600_000;
+export function measureBody(body) {
+  let images = 0;
+  const text = JSON.stringify(body, (k, v) => {
+    if (v && typeof v === "object" && v.type === "base64" && typeof v.data === "string") { images += v.data.length; return { ...v, data: "" }; }
+    return v;
+  }).length;
+  return { text, images };
+}
 
 // Per-user sliding window. Serverless instances get recycled, so this bounds
 // bursts rather than guaranteeing a global limit — the model and token caps
@@ -233,7 +244,8 @@ export default async function handler(req, res) {
   }
 
   const body = req.body || {};
-  if (JSON.stringify(body).length > MAX_BODY_BYTES) {
+  const size = measureBody(body);
+  if (size.text > MAX_BODY_BYTES || size.images > MAX_IMAGE_BYTES) {
     return res.status(413).json({ error: "Request too large." });
   }
   if (!Array.isArray(body.messages) || body.messages.length === 0) {

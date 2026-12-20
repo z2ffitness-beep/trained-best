@@ -29012,6 +29012,7 @@ How to work:
 - Today's date is given with each request; use it for "tomorrow", "next Monday" and the like.
 - The program runs exactly "weeks" weeks, from "startsOn" to "endsOn", and nothing is scheduled before or after. To make it longer or shorter use add_weeks or remove_weeks; to move it use set_start. If they say how long it lasts or when it starts and the program already matches, change nothing and say so, with the dates.
 - If they ask a question rather than for a change, answer it in "reply" (up to five short sentences) with "ops": [].
+- Photos can come with a request: a program from another app, a whiteboard, a notebook page, a spreadsheet, an exercise. Read them carefully; what they show is part of the request. To copy a program from a photo, rebuild with these operations and keep its days, exercises, sets, reps, RPE, rest, notes and order exactly as shown. If part of a photo can't be read, do the rest and say in "reply" what you couldn't read.
 - "reply" describes only what "ops" does. With "ops": [] never say you changed, updated, added or set anything. If what they mention isn't in the program (a day or exercise that isn't there), say so plainly and ask.`;
 
 function claimsAChange(text) {
@@ -29026,11 +29027,31 @@ This person follows a program their coach wrote and cannot change it. Never retu
 // The conversation as the model gets it: earlier turns as plain text, and the
 // program as it is right now attached to the newest request only, so it
 // always edits the current version rather than one from three turns ago.
-function buildAdjustMessages(history, program, exercises, request) {
+// Photos in the AI chat (Isaiah, 20 Dec: "I should be able to add images to
+// the chat to make things more descriptive and thorough"). They go to the AI
+// with the request they were sent with and aren't saved; the saved request
+// ends with a mark saying how many there were.
+const MAX_CHAT_PHOTOS = 4;
+const PHOTO_MARK_RE = /\n?\[photos:(\d+)\]\s*$/;
+function photoMark(n) { return n > 0 ? `\n[photos:${n}]` : ""; }
+function splitPhotoMark(text) {
+  const t = String(text || "");
+  const m = t.match(PHOTO_MARK_RE);
+  return m ? { text: t.replace(PHOTO_MARK_RE, ""), photos: Number(m[1]) } : { text: t, photos: 0 };
+}
+function photoRequestText(text, n) {
+  const t = String(text || "").trim();
+  return t || (n > 1 ? "Use what's in these photos." : "Use what's in this photo.");
+}
+
+function buildAdjustMessages(history, program, exercises, request, images = []) {
   const turns = (history || [])
     .filter(m => (m.role === "user" || m.role === "assistant") && m.text)
     .slice(-8)
-    .map(m => ({ role: m.role, content: m.text }));
+    .map(m => {
+      const { text, photos } = splitPhotoMark(m.text);
+      return { role: m.role, content: photos ? `${text}\n(${photos === 1 ? "A photo was" : `${photos} photos were`} sent with this.)` : text };
+    });
   while (turns.length && turns[0].role !== "user") turns.shift();
   let json = JSON.stringify(programForAI(program, exercises));
   // The server refuses bodies over 100 KB. A long written-out program can get
@@ -29038,7 +29059,40 @@ function buildAdjustMessages(history, program, exercises, request) {
   if (json.length > 80000) json = JSON.stringify(programForAI(program, exercises, { withWeeks: false }));
   const today = todayISO();
   const weekday = new Date(today + "T12:00:00").toLocaleDateString("en-US", { weekday: "long" });
-  return [...turns, { role: "user", content: `Today is ${weekday} ${today}.\n\nCurrent program:\n${json}\n\nRequest: ${request}` }];
+  const text = `Today is ${weekday} ${today}.\n\nCurrent program:\n${json}\n\nRequest: ${request}`;
+  const pics = (images || []).slice(0, MAX_CHAT_PHOTOS).filter(i => i && i.data);
+  if (!pics.length) return [...turns, { role: "user", content: text }];
+  return [...turns, { role: "user", content: [
+    ...pics.map(i => ({ type: "image", source: { type: "base64", media_type: i.mediaType || "image/jpeg", data: i.data } })),
+    { type: "text", text: `${pics.length === 1 ? "The photo above was" : `The ${pics.length} photos above were`} sent with this request.\n\n${text}` },
+  ] }];
+}
+
+// A photo from the phone or computer, made small enough to send: at most
+// 1568 pixels on the long side (as big as the AI reads), as a JPEG.
+async function prepareChatPhoto(file) {
+  if (!file || !/^image\//.test(file.type || "image/")) throw new Error("That file isn't a photo.");
+  const url = URL.createObjectURL(file);
+  try {
+    const img = await new Promise((resolve, reject) => {
+      const i = new Image();
+      i.onload = () => resolve(i);
+      i.onerror = () => reject(new Error("That photo couldn't be opened. Try a screenshot of it instead."));
+      i.src = url;
+    });
+    const scale = Math.min(1, 1568 / Math.max(img.naturalWidth || 1, img.naturalHeight || 1));
+    const w = Math.max(1, Math.round((img.naturalWidth || 1) * scale));
+    const h = Math.max(1, Math.round((img.naturalHeight || 1) * scale));
+    const canvas = document.createElement("canvas");
+    canvas.width = w; canvas.height = h;
+    const ctx = canvas.getContext("2d");
+    ctx.fillStyle = "#fff"; ctx.fillRect(0, 0, w, h);
+    ctx.drawImage(img, 0, 0, w, h);
+    let q = 0.85;
+    let out = canvas.toDataURL("image/jpeg", q);
+    while (out.length > 1_400_000 && q > 0.45) { q -= 0.1; out = canvas.toDataURL("image/jpeg", q); }
+    return { id: newAdjustId("p"), mediaType: "image/jpeg", data: out.slice(out.indexOf(",") + 1), preview: out };
+  } finally { URL.revokeObjectURL(url); }
 }
 
 // ---------- the program board ----------
@@ -29786,7 +29840,7 @@ function writeAiPending(list) {
 }
 function isAiPending(changes) { return !!changes?.pending; }
 
-async function requestAdjustOnServer(programId, request) {
+async function requestAdjustOnServer(programId, request, photos = []) {
   const { data: { session } } = await supabase.auth.getSession();
   if (!session?.access_token) throw new Error("You need to be signed in to use AI features.");
   let r;
@@ -29794,11 +29848,12 @@ async function requestAdjustOnServer(programId, request) {
     r = await fetch(apiUrl("/api/adjust"), {
       method: "POST",
       headers: { "Content-Type": "application/json", Authorization: `Bearer ${session.access_token}` },
-      body: JSON.stringify({ programId, request }),
+      body: JSON.stringify({ programId, request, images: photos.map(p => ({ mediaType: p.mediaType, data: p.data })) }),
     });
   } catch { throw new Error("You look offline. Nothing was sent; try again when you're connected."); }
   let body = null;
   try { body = await r.json(); } catch { /* not JSON */ }
+  if (r.status === 413) throw new Error("Those photos are too big to send together. Try fewer at once.");
   if (r.status !== 202) throw new Error(body?.error || `Couldn't start that (${r.status}).`);
   writeAiPending([...readAiPending(), { id: body.pending.id, programId, at: Date.now() }]);
   window.dispatchEvent(new Event("tb-ai-pending"));
@@ -30100,6 +30155,27 @@ function AdjustChat({ state, setState, program, authorId, onClose, compact = fal
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(null);
   const [kept, setKept] = useState(true);
+  // Photos waiting to go with the next message, and the ones already sent
+  // this visit (by message id), to show in the chat.
+  const [photos, setPhotos] = useState([]);
+  const [sentPhotos, setSentPhotos] = useState({});
+  const [photoBusy, setPhotoBusy] = useState(false);
+  const photoInput = useRef(null);
+  const addPhotos = async (files) => {
+    const list = Array.from(files || []).filter(f => /^image\//.test(f.type || ""));
+    if (!list.length) return;
+    const room = MAX_CHAT_PHOTOS - photos.length;
+    if (room <= 0) { setError(`Up to ${MAX_CHAT_PHOTOS} photos at a time.`); return; }
+    setPhotoBusy(true); setError(null);
+    const made = [];
+    for (const f of list.slice(0, room)) {
+      try { made.push(await prepareChatPhoto(f)); }
+      catch (e) { setError(e.message); }
+    }
+    if (list.length > room) setError(`Up to ${MAX_CHAT_PHOTOS} photos at a time, so only the first ${room} were added.`);
+    setPhotos(p => [...p, ...made].slice(0, MAX_CHAT_PHOTOS));
+    setPhotoBusy(false);
+  };
   // Say the change instead of typing it (Isaiah, 27 Nov): a coach with a
   // client in front of them, or a solo athlete mid-session.
   const speech = useSpeechToText(input, setInput);
@@ -30169,15 +30245,18 @@ function AdjustChat({ state, setState, program, authorId, onClose, compact = fal
     return () => clearInterval(t);
   }, [waiting, messages, setState]);
 
-  const sendToServer = async (text) => {
+  const sendToServer = async (text, pics, typed) => {
     setInput("");
+    setPhotos([]);
     setError(null);
     setBusy(true);
     try {
-      const { user, pending } = await requestAdjustOnServer(program.id, text);
+      const { user, pending } = await requestAdjustOnServer(program.id, text, pics);
+      if (pics.length) setSentPhotos(s => ({ ...s, [user.id]: pics.map(p => p.preview) }));
       setMessages(m => [...m, adjustRowToMessage(user), adjustRowToMessage(pending)]);
     } catch (err) {
-      setInput(text);
+      setInput(typed);
+      setPhotos(pics);
       setError(err?.message || "Couldn't send that. Try again.");
     }
     setBusy(false);
@@ -30185,22 +30264,29 @@ function AdjustChat({ state, setState, program, authorId, onClose, compact = fal
 
   const send = async (textArg) => {
     speech.clear();
-    const text = String(textArg ?? input).trim();
-    if (!text || busy || waiting) return;
+    const typed = String(textArg ?? input).trim();
+    const pics = textArg === undefined ? photos : [];
+    if ((!typed && !pics.length) || busy || waiting || photoBusy) return;
+    const text = photoRequestText(typed, pics.length);
     // Saved programs are changed on the server, so nothing depends on this
     // screen staying open. A program only on this phone stays here.
-    if (kept && me && program?.id && !String(program.id).startsWith("plocal")) return sendToServer(text);
+    if (kept && me && program?.id && !String(program.id).startsWith("plocal")) return sendToServer(text, pics, typed);
     setInput("");
+    setPhotos([]);
     setError(null);
-    const userMsg = { id: newAdjustId("m"), role: "user", text };
+    const userMsg = { id: newAdjustId("m"), role: "user", text: text + photoMark(pics.length) };
+    if (pics.length) setSentPhotos(s => ({ ...s, [userMsg.id]: pics.map(p => p.preview) }));
     setMessages(m => [...m, userMsg]);
     setBusy(true);
     const before = programRef.current;
     try {
-      store(userMsg).then(saved => setMessages(m => m.map(x => (x.id === userMsg.id ? saved : x))));
+      store(userMsg).then(saved => {
+        if (pics.length && saved.id !== userMsg.id) setSentPhotos(s => ({ ...s, [saved.id]: s[userMsg.id] }));
+        setMessages(m => m.map(x => (x.id === userMsg.id ? saved : x)));
+      });
       const ask = () => callAI({
         system: readOnly ? ADJUST_SYSTEM + ADJUST_READ_ONLY : ADJUST_SYSTEM,
-        messages: buildAdjustMessages(messages, before, state.exercises, text),
+        messages: buildAdjustMessages(messages, before, state.exercises, text, pics),
         // A whole new program is a lot of operations; 8000 cut one off
         // mid-reply (Isaiah, 8 Dec) and nothing came back at all.
         maxTokens: 20000,
@@ -30339,9 +30425,25 @@ function AdjustChat({ state, setState, program, authorId, onClose, compact = fal
         )}
         {messages.map(m => (
           <div key={m.id} className={m.role === "user" ? "flex justify-end" : ""}>
-            {m.role === "user" ? (
-              <div className="rounded-2xl px-3 py-2 text-[13px] max-w-[85%] whitespace-pre-wrap" style={{ background: C.orange, color: "#fff" }}>{m.text}</div>
-            ) : (
+            {m.role === "user" ? (() => {
+              const { text: said, photos: n } = splitPhotoMark(m.text);
+              const shown = sentPhotos[m.id] || [];
+              return (
+                <div className="flex flex-col items-end gap-1.5 max-w-[85%]">
+                  {shown.length > 0 && (
+                    <div className="flex flex-wrap justify-end gap-1.5">
+                      {shown.map((src, i) => <img key={i} src={src} alt="" className="rounded-xl object-cover" style={{ width: shown.length === 1 ? 160 : 88, height: shown.length === 1 ? 160 : 88, border: `1px solid ${C.border}` }} />)}
+                    </div>
+                  )}
+                  {n > 0 && !shown.length && (
+                    <div className="flex items-center gap-1 text-[11.5px] font-semibold rounded-full px-2.5 py-1" style={{ background: C.bg, color: C.sub, border: `1px solid ${C.border}` }}>
+                      <ImageIcon size={12} /> {n === 1 ? "1 photo" : `${n} photos`}
+                    </div>
+                  )}
+                  <div className="rounded-2xl px-3 py-2 text-[13px] whitespace-pre-wrap" style={{ background: C.orange, color: "#fff" }}>{said}</div>
+                </div>
+              );
+            })() : (
               <div>
                 <div className="text-[13px] leading-relaxed whitespace-pre-wrap" style={{ color: isAiPending(m.changes) ? C.sub : C.text }}>
                   {isAiPending(m.changes) && Date.now() - new Date(m.createdAt || Date.now()).getTime() > AI_PENDING_STALE_MS
@@ -30365,10 +30467,32 @@ function AdjustChat({ state, setState, program, authorId, onClose, compact = fal
       </div>
 
       <div className="px-3 pt-2 shrink-0" style={{ borderTop: `1px solid ${C.border}`, paddingBottom: compact ? "max(12px, env(safe-area-inset-bottom))" : 12 }}>
+        {(photos.length > 0 || photoBusy) && (
+          <div className="flex gap-2 mb-2 overflow-x-auto pt-1">
+            {photos.map(p => (
+              <div key={p.id} className="relative shrink-0">
+                <img src={p.preview} alt="" className="rounded-xl object-cover" style={{ width: 64, height: 64, border: `1px solid ${C.border}` }} />
+                <button type="button" onClick={() => setPhotos(ps => ps.filter(x => x.id !== p.id))} aria-label="Remove photo"
+                  className="absolute -top-1.5 -right-1.5 rounded-full w-6 h-6 flex items-center justify-center"
+                  style={{ background: C.text, color: C.panel, border: `2px solid ${C.panel}` }}><X size={12} /></button>
+              </div>
+            ))}
+            {photoBusy && <div className="rounded-xl shrink-0 flex items-center justify-center text-[11px]" style={{ width: 64, height: 64, background: C.bg, border: `1px dashed ${C.border}`, color: C.faint }}>Adding…</div>}
+          </div>
+        )}
+        <input ref={photoInput} type="file" accept="image/*" multiple className="hidden"
+          onChange={e => { addPhotos(e.target.files); e.target.value = ""; }} />
         <div className="flex items-end gap-2">
+          <button type="button" onClick={() => photoInput.current?.click()} disabled={busy || photoBusy || photos.length >= MAX_CHAT_PHOTOS}
+            aria-label="Add a photo" title="Add a photo"
+            className="rounded-xl w-11 h-11 flex items-center justify-center shrink-0"
+            style={{ background: C.panelAlt, border: `1px solid ${C.border}`, color: C.text, opacity: photos.length >= MAX_CHAT_PHOTOS ? 0.4 : 1 }}>
+            <Plus size={20} />
+          </button>
           <textarea value={input} onChange={e => setInput(e.target.value)} rows={2}
             onKeyDown={e => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); send(); } }}
-            placeholder={speech.supported ? "Describe a change, or tap the mic and say it" : "Describe a change"}
+            onPaste={e => { const files = Array.from(e.clipboardData?.files || []).filter(f => /^image\//.test(f.type)); if (files.length) { e.preventDefault(); addPhotos(files); } }}
+            placeholder={photos.length ? "Say what to do with the photo" : speech.supported ? "Describe a change, or tap the mic and say it" : "Describe a change"}
             className="flex-1 rounded-xl px-3 py-2 text-[15px] resize-none"
             style={{ background: C.bg, border: `1px solid ${speech.listening ? C.red : C.border}`, color: C.text, outline: "none" }} />
           {speech.supported && (
@@ -30380,9 +30504,9 @@ function AdjustChat({ state, setState, program, authorId, onClose, compact = fal
               {speech.listening ? <MicOff size={18} /> : <Mic size={18} />}
             </button>
           )}
-          <button onClick={() => send()} disabled={busy || !input.trim()} aria-label="Send"
+          <button onClick={() => send()} disabled={busy || photoBusy || (!input.trim() && !photos.length)} aria-label="Send"
             className="rounded-xl w-11 h-11 flex items-center justify-center shrink-0"
-            style={{ background: C.orange, opacity: busy || !input.trim() ? 0.4 : 1 }}>
+            style={{ background: C.orange, opacity: busy || photoBusy || (!input.trim() && !photos.length) ? 0.4 : 1 }}>
             <Send size={17} color="#fff" />
           </button>
         </div>

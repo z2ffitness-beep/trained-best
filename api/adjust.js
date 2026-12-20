@@ -13,12 +13,31 @@
 // Every read and write goes through Supabase as the signed-in person, so row
 // level security decides what they may change, exactly as in the app.
 import { waitUntil } from "@vercel/functions";
-import { FALLBACK_MODEL, MAX_BODY_BYTES, rateLimited, getUser, applyCors } from "./chat.js";
+import { FALLBACK_MODEL, MAX_BODY_BYTES, MAX_IMAGE_BYTES, rateLimited, getUser, applyCors } from "./chat.js";
 import {
   applyAdjustOps, validateAdjustedProgram, adjustDiff, buildAdjustMessages,
   ADJUST_SYSTEM, ADJUST_READ_ONLY, claimsAChange, parseAIJson,
   buildDaysWithExerciseIds, denormalizeDays, MODEL_PROGRAM,
+  photoMark, photoRequestText, MAX_CHAT_PHOTOS,
 } from "./_adjust-core.js";
+
+// Photos sent with a request (20 Dec): up to four JPEG, PNG, WebP or GIF
+// images, base64. Returns null when they aren't acceptable.
+const PHOTO_TYPES = new Set(["image/jpeg", "image/png", "image/webp", "image/gif"]);
+export function readPhotos(list) {
+  if (list == null) return [];
+  if (!Array.isArray(list) || list.length > MAX_CHAT_PHOTOS) return null;
+  let total = 0;
+  const out = [];
+  for (const p of list) {
+    const mediaType = String(p?.mediaType || "");
+    const data = typeof p?.data === "string" ? p.data : "";
+    if (!PHOTO_TYPES.has(mediaType) || !data || !/^[A-Za-z0-9+/]+={0,2}$/.test(data)) return null;
+    total += data.length;
+    out.push({ mediaType, data });
+  }
+  return total > MAX_IMAGE_BYTES ? null : out;
+}
 
 export const config = { maxDuration: 300 };
 export const maxDuration = 300;
@@ -95,7 +114,7 @@ async function askWithRetry(opts) {
 
 // The whole job, after the phone has its answer. Always ends by filling in the
 // "working on it" row, with the result or with what went wrong.
-export async function runAdjust({ db, apiKey, row, history, request, readOnly, pendingId, summaryFor }) {
+export async function runAdjust({ db, apiKey, row, history, request, readOnly, pendingId, summaryFor, images = [] }) {
   const finish = (content, changes = null) =>
     db(`${TABLE}?id=eq.${pendingId}`, { method: "PATCH", body: { content, changes } });
   try {
@@ -107,7 +126,7 @@ export async function runAdjust({ db, apiKey, row, history, request, readOnly, p
     const raw = await askWithRetry({
       apiKey,
       system: readOnly ? ADJUST_SYSTEM + ADJUST_READ_ONLY : ADJUST_SYSTEM,
-      messages: buildAdjustMessages(history, before, lib, request),
+      messages: buildAdjustMessages(history, before, lib, request, images),
     });
     let parsed;
     try { parsed = parseAIJson(raw); }
@@ -164,9 +183,12 @@ export default async function handler(req, res) {
   if (rateLimited(user.id)) return res.status(429).json({ error: "Too many requests. Wait a minute and try again." });
 
   const body = req.body || {};
-  if (JSON.stringify(body).length > MAX_BODY_BYTES) return res.status(413).json({ error: "Request too large." });
+  if (JSON.stringify({ ...body, images: undefined }).length > MAX_BODY_BYTES) return res.status(413).json({ error: "Request too large." });
+  const images = readPhotos(body.images);
+  if (!images) return res.status(413).json({ error: `Send up to ${MAX_CHAT_PHOTOS} photos at a time, and smaller ones.` });
   const programId = String(body.programId || "");
-  const request = String(body.request || "").trim().slice(0, 6000);
+  const typed = String(body.request || "").trim().slice(0, 6000);
+  const request = images.length ? photoRequestText(typed, images.length) : typed;
   if (!UUID_RE.test(programId)) return res.status(400).json({ error: "Which program?" });
   if (!request) return res.status(400).json({ error: "Say what to change." });
 
@@ -188,7 +210,7 @@ export default async function handler(req, res) {
     // batch whose rows differ ("All object keys must match"), which stopped
     // every request on 10 Dec before it reached the AI.
     body: [
-      { program_id: programId, author_id: user.id, role: "user", content: request, changes: null },
+      { program_id: programId, author_id: user.id, role: "user", content: request + photoMark(images.length), changes: null },
       { program_id: programId, author_id: user.id, role: "assistant", content: WORKING_TEXT, changes: { pending: true, startedAt: new Date().toISOString() } },
     ],
   });
@@ -200,7 +222,7 @@ export default async function handler(req, res) {
   const [userRow, pendingRow] = made.data[0].role === "user" ? made.data : [made.data[1], made.data[0]];
 
   waitUntil(runAdjust({
-    db, apiKey, row, history, request, readOnly, pendingId: pendingRow.id,
+    db, apiKey, row, history, request, readOnly, pendingId: pendingRow.id, images,
     summaryFor: (reply) => reply.slice(0, 140),
   }));
   return res.status(202).json({ user: userRow, pending: pendingRow });

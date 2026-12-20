@@ -97,7 +97,7 @@ test("the request and its reply are written in one batch with the same fields (1
 });
 
 test("the app sends saved programs to the server and picks the result up anywhere", () => {
-  assert.ok(src.includes('if (kept && me && program?.id && !String(program.id).startsWith("plocal")) return sendToServer(text);'));
+  assert.ok(src.includes('if (kept && me && program?.id && !String(program.id).startsWith("plocal")) return sendToServer(text, pics, typed);'));
   assert.ok(src.includes("{authed && <AdjustFollowUp setState={setState} userId={authUserId} />}"));
   assert.ok(src.includes('fetch(apiUrl("/api/adjust")'));
   assert.ok(src.includes("if (!changes || changes.pending) return null;"));
