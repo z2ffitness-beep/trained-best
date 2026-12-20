@@ -117,7 +117,7 @@ test("it is disabled, with a reason, when the questionnaire is unfinished", () =
 
 test("a blank program is offered too", () => {
   const body = bodyOf("function CoachAthletes(");
-  assert.ok(/Start from blank/.test(body));
+  assert.ok(/Build it yourself/.test(body));
   assert.ok(/const assignBlank = async \(athleteId\)/.test(body));
 });
 
@@ -215,6 +215,14 @@ test("it clears the bottom bar including the home indicator", () => {
 test("the bottom bar still pads itself by the inset", () => {
   assert.ok(/paddingBottom: "calc\(8px \+ env\(safe-area-inset-bottom\)\)"/.test(src),
     "if this changes, the 4rem above is wrong");
+});
+
+test("after giving a program from the client list, the coach lands on it (20 Dec)", () => {
+  assert.ok(src.includes('const openTheirProgram = (athleteId, { withAI = false } = {}) => {'));
+  assert.ok(src.includes('NEXT_ATHLETE_TAB = "program";\n    nav.go("coach-athlete-detail", athleteId);'));
+  assert.ok(src.includes("openTheirProgram(athleteId, { withAI: allowEmpty });"), "a blank one opens the AI");
+  assert.ok(src.includes("    openTheirProgram(athleteId);\n  };"), "a saved program lands on it too");
+  assert.ok(src.includes("if (!athlete || assigning) return;"), "a second tap doesn't make another");
 });
 
 for (const [name, fn] of tests) {

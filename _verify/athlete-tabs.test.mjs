@@ -80,7 +80,8 @@ test("no panel is behind a tab that cannot be selected", () => {
 });
 
 test("the page opens on Overview", () => {
-  assert.ok(/const \[tab, setTab\] = useState\("overview"\);/.test(page),
+  // Overview unless the coach just gave them a program (20 Dec), then Program.
+  assert.ok(page.includes('const [tab, setTab] = useState(() => { const t = NEXT_ATHLETE_TAB; NEXT_ATHLETE_TAB = null; return t || "overview"; });'),
     "the athlete page does not open on the overview");
   assert.equal(ATHLETE_TABS[0].key, "overview");
 });

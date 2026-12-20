@@ -14597,6 +14597,10 @@ function withNextSession(athletes, booking, todayStr = todayISO()) {
   });
 }
 
+// The tab a client's page opens on next time, set just before going there
+// (20 Dec): after giving someone a program, the coach lands on it.
+let NEXT_ATHLETE_TAB = null;
+
 function CoachAthletes({ state, setState, nav, myUserId }) {
   const wide = useIsWide();
   const [search, setSearch] = useState("");
@@ -14728,6 +14732,17 @@ function CoachAthletes({ state, setState, nav, myUserId }) {
     });
     setAssigning(false);
     setAssignOpen(null);
+    openTheirProgram(athleteId);
+  };
+
+  // Isaiah, 20 Dec: "I click start from blank and then it starts me back on
+  // the normal clients page." The program was made each time (Mitchell got
+  // four) but the sheet just closed. Now the coach lands on the program they
+  // gave, and a blank one opens the AI beside it to build it.
+  const openTheirProgram = (athleteId, { withAI = false } = {}) => {
+    NEXT_ATHLETE_TAB = "program";
+    nav.go("coach-athlete-detail", athleteId);
+    if (withAI) setTimeout(() => window.dispatchEvent(new CustomEvent("tb-ai-open")), 400);
   };
 
   // A program generated from this athlete's own answers, assigned the same way
@@ -14744,13 +14759,14 @@ function CoachAthletes({ state, setState, nav, myUserId }) {
     if (!res.ok) { setAssignError(res.message); return; }
     setGenerateFor(null);
     setAssignOpen(null);
+    openTheirProgram(athleteId, { withAI: allowEmpty });
   };
 
   // A blank program to build up by hand, for a coach who would rather start
   // from nothing than edit a generated one.
   const assignBlank = async (athleteId) => {
     const athlete = state.athletes.find(a => a.id === athleteId);
-    if (!athlete) return;
+    if (!athlete || assigning) return;
     await assignGenerated(athleteId, {
       programName: `${athlete.name.split(" ")[0]}'s Program`,
       weeks: 8,
@@ -15152,8 +15168,8 @@ function CoachAthletes({ state, setState, nav, myUserId }) {
               <button disabled={assigning} onClick={() => assignBlank(assignOpen)}
                 className="w-full text-left rounded-lg p-3.5 disabled:opacity-60"
                 style={{ background: C.bg, border: `1px dashed ${C.border}` }}>
-                <div className="font-semibold text-[15px]" style={{ color: C.text }}>Start from blank</div>
-                <div className="text-[12.5px] mt-0.5" style={{ color: C.sub }}>One empty day. Build it up yourself.</div>
+                <div className="font-semibold text-[15px]" style={{ color: C.text }}>{assigning ? "Making it…" : "Build it yourself"}</div>
+                <div className="text-[12.5px] mt-0.5" style={{ color: C.sub }}>Opens {first}'s program empty, with the AI beside it. Tell it what to build, send it a photo of a program, or add exercises by hand.</div>
               </button>
 
               {state.programs.filter(isTemplate).length > 0 && (
@@ -15553,7 +15569,17 @@ function CoachAthleteDetail({ state, setState, nav, athleteId, myUserId }) {
   const [removing, setRemoving] = useState(false);
   // Which tab. Overview first: the coach opening an athlete most often wants
   // to know how they are doing, not to edit their programme.
-  const [tab, setTab] = useState("overview");
+  const [tab, setTab] = useState(() => { const t = NEXT_ATHLETE_TAB; NEXT_ATHLETE_TAB = null; return t || "overview"; });
+  // Arriving straight on Program (just given one): scroll to it, so it shows
+  // above the AI instead of the header.
+  const tabsRef = useRef(null);
+  const arrivedOnProgram = useRef(tab === "program");
+  useEffect(() => {
+    if (!arrivedOnProgram.current) return undefined;
+    arrivedOnProgram.current = false;
+    const t = setTimeout(() => tabsRef.current?.scrollIntoView({ block: "start", behavior: "smooth" }), 450);
+    return () => clearTimeout(t);
+  }, []);
   // The logged session the coach is replying to or correcting.
   const [replyLog, setReplyLog] = useState(null);
   const [detailsOpen, setDetailsOpen] = useState(false);
@@ -15977,7 +16003,7 @@ function CoachAthleteDetail({ state, setState, nav, athleteId, myUserId }) {
             Identity and the three tiles stay ABOVE the tabs, because they are
             who you are looking at rather than one of the things you came to
             look at. */}
-        <AthleteDetailTabs tab={tab} onChange={setTab} />
+        <div ref={tabsRef} style={{ scrollMarginTop: 64 }}><AthleteDetailTabs tab={tab} onChange={setTab} /></div>
 
         {tab === "overview" && (<>
           {/* Goals, training days and body metrics, with Edit (Isaiah, 28 Oct).
@@ -30385,7 +30411,12 @@ function AdjustChat({ state, setState, program, authorId, onClose, compact = fal
     setBusy(false);
   };
 
-  const examples = [
+  const isEmpty = !(program?.days || []).some(d => (d.exercises || []).length);
+  const examples = isEmpty ? [
+    "Build a 3-day full body program for an MMA fighter, Mon/Wed/Fri, 8 weeks",
+    "Copy the program in the photo I'm sending",
+    "4 days: 2 strength, 2 conditioning, fight in 10 weeks",
+  ] : [
     "Weeks 5 to 8: drop the main lifts to 3x5",
     "Make week 4 a deload",
     "Add a Nordic curl to every lower day",
@@ -30412,12 +30443,14 @@ function AdjustChat({ state, setState, program, authorId, onClose, compact = fal
             <p className="text-[13px] leading-relaxed" style={{ color: C.sub }}>
               {readOnly
                 ? <>Ask anything about {program?.name || "your program"}: what a session is for, how hard to push, what to swap. Changes to it go through your coach.</>
-                : <>Describe a change to {program?.name || "this program"} and it's made straight away, or ask about it. Any weeks, days,
+                : isEmpty
+                  ? <>{program?.name || "This program"} is empty. Say what to build and it's built straight away, or tap + and send a photo of a program to copy it.</>
+                  : <>Describe a change to {program?.name || "this program"} and it's made straight away, or ask about it. Any weeks, days,
                   phases, sections or exercises. Every change can be undone. Logged workouts are never touched.</>}
             </p>
             <div className="mt-3 space-y-2">
               {(readOnly ? ["What is today's session for?", "How heavy should my main lift feel this week?", "What can I swap if my shoulder is sore?"] : examples).map(t => (
-                <button key={t} onClick={() => send(t)} className="w-full text-left rounded-xl px-3 py-2 text-[12.5px]"
+                <button key={t} onClick={() => (/photo/i.test(t) ? photoInput.current?.click() : send(t))} className="w-full text-left rounded-xl px-3 py-2 text-[12.5px]"
                   style={{ background: C.bg, border: `1px solid ${C.border}`, color: C.text }}>{t}</button>
               ))}
             </div>
