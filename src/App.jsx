@@ -16106,6 +16106,7 @@ function CoachAthleteDetail({ state, setState, nav, athleteId, myUserId }) {
         </>)}
 
         {tab === "program" && (<>
+          <ReadyProgramOffer state={state} setState={setState} athlete={athlete} myUserId={myUserId} />
           {program && (program.days || []).length > 0 && (
             <>
               <ChalkDivider label="Whole Program" />
@@ -16966,6 +16967,216 @@ function CopyProgramModal({ open, onClose, athlete, state, setState, coachId }) 
   );
 }
 
+// ---------- programs ready before a client joins (Isaiah, 20 Dec) ----------
+//
+// "Other fitness apps let you create programs for your clients and assign them
+// whenever they join. I want client programs ready for the clients moving over
+// from my other app." A ready program is one of the coach's templates plus who
+// it is for (migration 026). When that person signs up under the coach's code
+// with that email, claim_ready_program() gives them their own copy and makes
+// it active, so they never see an AI-built program first. If they used a
+// different email, their coach's client page offers the ready programs.
+
+async function loadReadyPrograms() {
+  const { data, error } = await supabase.from("ready_programs").select("*").order("created_at", { ascending: false });
+  if (error) { console.error("Couldn't load ready programs:", error.message); return []; }
+  return data || [];
+}
+
+// The program a new client was just given, into state as their active one.
+async function loadProgramAsActive(programId, setState) {
+  const { data: row, error } = await supabase.from("programs").select("*").eq("id", programId).single();
+  if (error || !row) return false;
+  setState(s => {
+    const { days, newExercises } = buildDaysWithExerciseIds(row.days, s);
+    const program = { id: row.id, name: row.name, weeks: row.weeks, assignedCount: 1, sport: row.sport, rationale: row.rationale || null, startedOn: row.started_on || null, phases: row.phases || null, days };
+    return { ...s, programs: [...s.programs.filter(x => x.id !== row.id), program], exercises: [...s.exercises, ...newExercises], me: { ...s.me, program: row.id } };
+  });
+  return true;
+}
+
+// A new client checks for a program their coach got ready for them.
+async function claimReadyProgram() {
+  try {
+    const { data, error } = await supabase.rpc("claim_ready_program");
+    if (error) { console.error("claim_ready_program:", error.message); return null; }
+    return data || null;
+  } catch { return null; }
+}
+
+// What the coach typed about the client, as a first request to the AI.
+function readyProgramPrompt(name, note) {
+  const first = String(name || "").trim().split(/\s+/)[0] || "this client";
+  return `Build ${first}'s full program from scratch, replacing this empty one. What I know about them: ${String(note || "").trim()}`;
+}
+
+function ReadyProgramSheet({ open, onClose, state, setState, myUserId, onSaved, createTemplate }) {
+  const templates = state.programs.filter(p => isTemplate(p) && isSavedTemplate(p));
+  const [name, setName] = useState("");
+  const [email, setEmail] = useState("");
+  const [note, setNote] = useState("");
+  const [pick, setPick] = useState("new");
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState("");
+  useEffect(() => { if (open) { setName(""); setEmail(""); setNote(""); setPick("new"); setErr(""); } }, [open]);
+  const emailOk = !email.trim() || /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim());
+  const save = async () => {
+    if (!name.trim()) { setErr("Add their name."); return; }
+    if (!emailOk) { setErr("That email doesn't look right."); return; }
+    setBusy(true); setErr("");
+    try {
+      let templateId = pick;
+      let fresh = null;
+      if (pick === "new") {
+        fresh = await createTemplate({ name: `${name.trim().split(/\s+/)[0]}: Program`, open: false });
+        if (!fresh) throw new Error("Couldn't start a new program.");
+        templateId = fresh.id;
+      }
+      const { data, error } = await supabase.from("ready_programs").insert({
+        coach_id: myUserId, template_id: templateId, client_name: name.trim(),
+        client_email: email.trim() || null, note: note.trim() || null,
+      }).select().single();
+      if (error || !data) throw new Error(error?.message || "Couldn't save that.");
+      onSaved(data, { isNew: !!fresh, note: note.trim() });
+    } catch (e) { setErr(e.message || "Couldn't save that."); }
+    setBusy(false);
+  };
+  return (
+    <Modal open={open} onClose={() => !busy && onClose()} title="Get a program ready">
+      <p className="text-[13px] mb-3" style={{ color: C.sub }}>
+        For a client who hasn't joined yet. When they sign up with your code and this email, it's their program straight away.
+      </p>
+      <label className="block text-[12px] font-semibold mb-1" style={{ color: C.sub }}>Name</label>
+      <input value={name} onChange={e => setName(e.target.value)} placeholder="Their name" style={{ ...inputStyle, width: "100%" }} className="mb-3" />
+      <label className="block text-[12px] font-semibold mb-1" style={{ color: C.sub }}>Email they'll sign up with</label>
+      <input value={email} onChange={e => setEmail(e.target.value)} placeholder="name@email.com" type="email" autoCapitalize="none" style={{ ...inputStyle, width: "100%" }} className="mb-1" />
+      <div className="text-[11.5px] mb-3" style={{ color: C.faint }}>No email? Leave it empty and give it to them from their page when they join.</div>
+      <label className="block text-[12px] font-semibold mb-1" style={{ color: C.sub }}>Program</label>
+      <select value={pick} onChange={e => setPick(e.target.value)} style={{ ...inputStyle, width: "100%" }} className="mb-3">
+        <option value="new">A new program for them</option>
+        {templates.map(t => <option key={t.id} value={t.id}>{t.name}</option>)}
+      </select>
+      {pick === "new" && (<>
+        <label className="block text-[12px] font-semibold mb-1" style={{ color: C.sub }}>What you know about them (the AI builds from this)</label>
+        <textarea value={note} onChange={e => setNote(e.target.value)} rows={4}
+          placeholder="Goals, training days, equipment, injuries, level. e.g. Amateur MMA, fight in March, trains Mon/Wed/Fri, left shoulder impingement, intermediate lifter."
+          style={{ ...inputStyle, width: "100%", resize: "vertical" }} className="mb-3" />
+      </>)}
+      {err && <div className="text-[12.5px] mb-2" style={{ color: C.red }}>{err}</div>}
+      <Btn className="w-full" onClick={save} disabled={busy}>{busy ? "Saving…" : pick === "new" ? "Save and build it" : "Save"}</Btn>
+    </Modal>
+  );
+}
+
+function ReadyProgramsSection({ state, setState, myUserId, onEdit, createTemplate }) {
+  const [rows, setRows] = useState(null);
+  const [adding, setAdding] = useState(false);
+  const [confirmRemove, setConfirmRemove] = useState(null);
+  useEffect(() => { let live = true; loadReadyPrograms().then(r => { if (live) setRows(r); }); return () => { live = false; }; }, []);
+  const nameOf = (id) => state.programs.find(p => p.id === id)?.name || "Program";
+  const remove = async (row) => {
+    setRows(r => r.filter(x => x.id !== row.id));
+    setConfirmRemove(null);
+    const { error } = await supabase.from("ready_programs").delete().eq("id", row.id);
+    if (error) loadReadyPrograms().then(setRows);
+  };
+  const onSaved = (row, { isNew, note }) => {
+    setRows(r => [row, ...(r || [])]);
+    setAdding(false);
+    if (isNew && note) PENDING_AI_SEED = { programId: row.template_id, text: readyProgramPrompt(row.client_name, note) };
+    onEdit(row.template_id, { openAI: isNew && !!note });
+  };
+  const waiting = (rows || []).filter(r => r.status === "waiting");
+  const given = (rows || []).filter(r => r.status === "given");
+  return (
+    <div className="mb-5">
+      <div className="flex items-center justify-between mb-2">
+        <div className="text-[13px] uppercase tracking-[.14em] font-semibold" style={{ color: C.sub }}>Ready for new clients</div>
+        {waiting.length > 0 && <div className="text-[12px]" style={{ color: C.faint }}>{waiting.length} waiting</div>}
+      </div>
+      <button onClick={() => setAdding(true)} className="w-full rounded-xl p-3.5 mb-2 flex items-center gap-3 text-left" style={{ ...card(), border: `1px dashed ${C.orange}77` }}>
+        <div className="rounded-lg p-2 shrink-0" style={{ background: `${C.orange}22` }}><UserPlus size={18} style={{ color: C.orange }} /></div>
+        <div className="flex-1 min-w-0">
+          <div className="text-[14.5px] font-semibold" style={{ color: C.text }}>Get a program ready for a client</div>
+          <div className="text-[12px]" style={{ color: C.sub }}>Before they join. It's theirs the moment they sign up.</div>
+        </div>
+        <ChevronRight size={16} style={{ color: C.faint }} />
+      </button>
+      {[...waiting, ...given].map(r => (
+        <div key={r.id} className="rounded-xl p-3 mb-2 flex items-center gap-3" style={card()}>
+          <button onClick={() => onEdit(r.template_id)} className="flex-1 min-w-0 text-left">
+            <div className="flex items-center gap-2">
+              <div className="text-[14.5px] font-semibold truncate" style={{ color: C.text }}>{r.client_name}</div>
+              <span className="text-[10.5px] font-semibold uppercase tracking-wide rounded-full px-2 py-0.5 shrink-0"
+                style={r.status === "given" ? { background: `${C.olive}1F`, color: C.olive } : { background: `${C.orange}1F`, color: C.orange }}>
+                {r.status === "given" ? "Joined" : "Waiting"}
+              </span>
+            </div>
+            <div className="text-[12px] truncate" style={{ color: C.sub }}>
+              {nameOf(r.template_id)} · {r.status === "given" ? `given ${formatLogDate(String(r.given_at).slice(0, 10))}` : (r.client_email || "no email yet")}
+            </div>
+          </button>
+          {confirmRemove === r.id ? (
+            <div className="flex gap-1.5 shrink-0">
+              <button onClick={() => remove(r)} className="rounded-lg px-2.5 text-[12px] font-semibold" style={{ height: 34, background: `${C.red}1A`, color: C.red }}>Remove</button>
+              <button onClick={() => setConfirmRemove(null)} className="rounded-lg px-2.5 text-[12px]" style={{ height: 34, color: C.sub }}>Keep</button>
+            </div>
+          ) : (
+            <button onClick={() => setConfirmRemove(r.id)} aria-label={`Remove ${r.client_name}`} className="shrink-0 p-2" style={{ color: C.faint }}><X size={16} /></button>
+          )}
+        </div>
+      ))}
+      <ReadyProgramSheet open={adding} onClose={() => setAdding(false)} state={state} setState={setState} myUserId={myUserId} onSaved={onSaved} createTemplate={createTemplate} />
+    </div>
+  );
+}
+
+// On a new client's page: give them one of the waiting ready programs, for
+// when they signed up with a different email than the one it was saved under.
+function ReadyProgramOffer({ state, setState, athlete, myUserId }) {
+  const [rows, setRows] = useState([]);
+  const [busy, setBusy] = useState(null);
+  const [err, setErr] = useState("");
+  useEffect(() => { let live = true; loadReadyPrograms().then(r => { if (live) setRows(r.filter(x => x.status === "waiting")); }); return () => { live = false; }; }, [athlete?.id]);
+  const fresh = !athlete?.program || ((athlete?.workoutLogs || []).length === 0 && (!athlete?.joinedAt || Date.now() - new Date(athlete.joinedAt).getTime() < 21 * 86400000));
+  if (!rows.length || !fresh) return null;
+  const first = (athlete.name || "").split(" ")[0] || "them";
+  const give = async (row) => {
+    const template = state.programs.find(p => p.id === row.template_id);
+    if (!template) { setErr("That program isn't loaded. Refresh and try again."); return; }
+    setBusy(row.id); setErr("");
+    const res = await assignTemplateToAthlete({ template, athlete, coachId: myUserId, state });
+    if (!res.ok) { setErr(res.message); setBusy(null); return; }
+    const created = res.created;
+    await supabase.from("ready_programs").update({ status: "given", given_to: athlete.id, given_program_id: created.id, given_at: new Date().toISOString() }).eq("id", row.id);
+    setState(s => {
+      const { days, newExercises } = buildDaysWithExerciseIds(created.days, s);
+      const assigned = { id: created.id, name: created.name, weeks: created.weeks, sport: created.sport, rationale: created.rationale || null, startedOn: created.started_on || null, phases: created.phases || null, athleteId: athlete.id, assignedCount: 1, days };
+      return { ...s, exercises: [...s.exercises, ...newExercises], programs: [...s.programs, assigned], athletes: s.athletes.map(a => (a.id === athlete.id ? { ...a, program: created.id, customProgram: null } : a)) };
+    });
+    setRows(r => r.filter(x => x.id !== row.id));
+    setBusy(null);
+  };
+  return (
+    <div className="rounded-2xl p-4 mb-4" style={{ ...card(), border: `1px solid ${C.orange}55` }}>
+      <div className="text-[15px] font-semibold mb-1" style={{ color: C.text }}>Give {first} a program you got ready?</div>
+      <div className="text-[12.5px] mb-3" style={{ color: C.sub }}>
+        {athlete.program ? `This replaces the program ${first} has now.` : `${first} doesn't have a program yet.`}
+      </div>
+      {rows.map(r => (
+        <div key={r.id} className="flex items-center gap-3 py-2" style={{ borderTop: `1px solid ${C.border}` }}>
+          <div className="flex-1 min-w-0">
+            <div className="text-[14px] font-semibold truncate" style={{ color: C.text }}>{state.programs.find(p => p.id === r.template_id)?.name || "Program"}</div>
+            <div className="text-[12px] truncate" style={{ color: C.sub }}>Ready for {r.client_name}{r.client_email ? ` (${r.client_email})` : ""}</div>
+          </div>
+          <Btn onClick={() => give(r)} disabled={!!busy}>{busy === r.id ? "Giving…" : "Give"}</Btn>
+        </div>
+      ))}
+      {err && <div className="text-[12.5px] mt-2" style={{ color: C.red }}>{err}</div>}
+    </div>
+  );
+}
+
 function CoachPrograms({ state, setState, nav, myUserId }) {
   const [editing, setEditing] = useState(null);
   const [aiOpen, setAiOpen] = useState(false);
@@ -17001,9 +17212,9 @@ function CoachPrograms({ state, setState, nav, myUserId }) {
     }
   };
 
-  const createProgram = async () => {
-    if (creating) return;
-    if (!myUserId) { setTemplateError("Sign in again to create a program."); return; }
+  const createProgram = async ({ name = "New Program", open = true } = {}) => {
+    if (creating) return null;
+    if (!myUserId) { setTemplateError("Sign in again to create a program."); return null; }
     setCreating(true);
     const days = [{ id: "d" + Date.now(), name: "Day 1", weekday: null, exercises: [] }];
     const { data, error } = await supabase
@@ -17011,7 +17222,7 @@ function CoachPrograms({ state, setState, nav, myUserId }) {
       .insert({
         coach_id: myUserId,
         athlete_id: null,          // null athlete_id is what makes it a template
-        name: "New Program",
+        name,
         weeks: 4,
         sport: "General Fitness",
         days: denormalizeDays(days, state),
@@ -17019,11 +17230,12 @@ function CoachPrograms({ state, setState, nav, myUserId }) {
       .select()
       .single();
     setCreating(false);
-    if (error || !data) { setTemplateError(error?.message || "Couldn't create that program."); return; }
+    if (error || !data) { setTemplateError(error?.message || "Couldn't create that program."); return null; }
     setTemplateError(null);
     const np = { id: data.id, name: data.name, weeks: data.weeks, assignedCount: 0, sport: data.sport, days };
     setState(s => ({ ...s, programs: [...s.programs, np] }));
-    setEditing(np.id);
+    if (open) setEditing(np.id);
+    return np;
   };
 
   // Turns a seeded demo template into a real, saveable program owned by this
@@ -17170,7 +17382,7 @@ function CoachPrograms({ state, setState, nav, myUserId }) {
 
   return (
     <div className="pb-28">
-      <TopBar title="Programs" right={<button onClick={createProgram}><Plus size={20} style={{ color: C.orange }} /></button>} />
+      <TopBar title="Programs" right={<button onClick={() => createProgram()}><Plus size={20} style={{ color: C.orange }} /></button>} />
       <div className="px-5 pt-4">
         <button onClick={() => setAiOpen(true)} className="w-full rounded-xl p-4 mb-4 flex items-center gap-3 text-left" style={{ background: `linear-gradient(135deg, ${C.orange}22, ${C.steel}33)`, border: `1px solid ${C.orange}55` }}>
           <div className="rounded-lg p-2.5 shrink-0" style={{ background: `${C.orange}33` }}><Sparkles size={20} style={{ color: C.orange }} /></div>
@@ -17179,6 +17391,13 @@ function CoachPrograms({ state, setState, nav, myUserId }) {
             <div className="text-[12.5px] mt-0.5" style={{ color: C.sub }}>Build a program from a client's intake automatically</div>
           </div>
         </button>
+        <ReadyProgramsSection state={state} setState={setState} myUserId={myUserId} createTemplate={createProgram}
+          onEdit={(id, { openAI = false } = {}) => {
+            setEditing(id);
+            // Open the AI on the new program with what the coach wrote about
+            // the client already in the box, to send or change first.
+            if (openAI) setTimeout(() => window.dispatchEvent(new CustomEvent("tb-ai-open")), 350);
+          }} />
         {templateError && (
           <div className="rounded-lg p-3 mb-3 text-[12.5px] flex items-start gap-2" style={{ background: `${C.red}14`, border: `1px solid ${C.red}55`, color: C.red }}>
             <AlertCircle size={14} className="shrink-0 mt-0.5" />
@@ -27863,12 +28082,12 @@ function VideoControls({ name, userId, onChange, compact = false }) {
       <div className="flex gap-2">
         {video && video.status !== "kept" && (
           <button disabled={busy} onClick={() => save({ id: video.youtube_id, start: video.start_s, end: video.end_s, status: "kept" })}
-            className="flex-1 rounded-lg text-[14px] font-semibold flex items-center justify-center gap-1.5" style={btn(`${C.green}1A`, C.green, `${C.green}55`)}>
+            className="flex-1 rounded-lg text-[14px] font-semibold flex items-center justify-center gap-1.5" style={btn(`${C.olive}1A`, C.olive, `${C.olive}55`)}>
             <Check size={15} /> Keep video
           </button>
         )}
         {video && video.status === "kept" && !compact && (
-          <div className="flex-1 rounded-lg text-[13px] flex items-center justify-center gap-1.5" style={btn("transparent", C.green, C.border)}>
+          <div className="flex-1 rounded-lg text-[13px] flex items-center justify-center gap-1.5" style={btn("transparent", C.olive, C.border)}>
             <Check size={14} /> Video checked
           </div>
         )}
@@ -27919,7 +28138,7 @@ function ExerciseVideosPage({ state, setState, nav }) {
       <div className="rounded-2xl p-4 mb-4" style={card()}>
         <div className="text-[15px] font-semibold" style={{ color: C.text }}>{kept} of {rows.length} checked</div>
         <div className="h-2 rounded-full mt-2 overflow-hidden" style={{ background: C.panelAlt }}>
-          <div className="h-full rounded-full" style={{ width: `${rows.length ? (kept / rows.length) * 100 : 0}%`, background: C.green }} />
+          <div className="h-full rounded-full" style={{ width: `${rows.length ? (kept / rows.length) * 100 : 0}%`, background: C.olive }} />
         </div>
         <div className="text-[12.5px] mt-2" style={{ color: C.sub }}>Tap a video to watch it, then Keep it or Swap in a better one.</div>
       </div>
@@ -27947,7 +28166,7 @@ function ExerciseVideosPage({ state, setState, nav }) {
             <div className="p-3">
               <div className="flex items-center justify-between gap-2 mb-2">
                 <div className="text-[14.5px] font-semibold truncate" style={{ color: C.text }}>{name}</div>
-                {video?.status === "kept" && <Check size={16} style={{ color: C.green }} />}
+                {video?.status === "kept" && <Check size={16} style={{ color: C.olive }} />}
               </div>
               <VideoControls name={name} userId={state.me?.id} onChange={refresh} compact />
             </div>
@@ -29554,6 +29773,10 @@ async function saveWholeProgram(state, setState, updated, newExercises = [], sum
 // list of rows it is waiting on, so whichever screen is open picks the result
 // up, refreshes the program and says it is done.
 const AI_PENDING_KEY = "tb_ai_pending";
+// A first request waiting for the AI chat on one program (20 Dec): what a coach
+// wrote about a client they got a program ready for. The chat puts it in the
+// box once, to send or change.
+let PENDING_AI_SEED = null;
 const AI_PENDING_STALE_MS = 7 * 60_000;
 function readAiPending() {
   try { const v = JSON.parse(localStorage.getItem(AI_PENDING_KEY) || "[]"); return Array.isArray(v) ? v : []; } catch { return []; }
@@ -29868,7 +30091,12 @@ function AIAssistant({ state, setState, view, navParam, isCoach, userId }) {
 function AdjustChat({ state, setState, program, authorId, onClose, compact = false, readOnly = false }) {
   const me = authorId || null;
   const [messages, setMessages] = useState([]);
-  const [input, setInput] = useState("");
+  const [input, setInput] = useState(() => {
+    if (PENDING_AI_SEED && PENDING_AI_SEED.programId === program?.id) {
+      const t = PENDING_AI_SEED.text; PENDING_AI_SEED = null; return t;
+    }
+    return "";
+  });
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(null);
   const [kept, setKept] = useState(true);
@@ -34053,6 +34281,7 @@ function AppInner() {
             intake: a.intake || {},
             groupId: a.group_id || null,
             program: a.active_program_id || null,
+            joinedAt: a.created_at || null,
             lastActive: (logsByAthlete[a.id] || [])[0]?.date || null,
             workoutLogs: (logsByAthlete[a.id] || []).map(l => ({ id: l.id, date: l.date, programDay: l.program_day, duration: l.duration, timedSeconds: l.timed_seconds, mood: l.mood, setsCompleted: l.sets_completed, setsPrescribed: l.sets_prescribed, counts: logCounts(l), notes: l.notes, coachNote: l.coach_note || null, coachNoteAt: l.coach_note_at || null, coachEditedAt: l.coach_edited_at || null, loggedBy: l.logged_by || null, exercises: l.exercises || [] })),
             activityLogs: (activitiesByAthlete[a.id] || []).map(activityFromRow),
@@ -34638,6 +34867,16 @@ function AppInner() {
         if (savedProfile?.active_program_id) {
           setView("athlete-dashboard");
           return;
+        }
+
+        // A program their coach got ready for them (20 Dec): theirs straight
+        // away, instead of an AI build they would see first.
+        if (linkedCoachId && userId) {
+          const readyId = await claimReadyProgram();
+          if (readyId && await loadProgramAsActive(readyId, setState)) {
+            setView("athlete-dashboard");
+            return;
+          }
         }
 
         setGeneratingProgram(true);
