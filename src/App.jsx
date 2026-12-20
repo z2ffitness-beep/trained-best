@@ -3781,6 +3781,23 @@ const SEED_EXERCISES = [
   { id: "e84", name: "Barbell Shoulder Press", phase: "compound", pattern: "Vertical Push", hasMedia: true },
   { id: "e85", name: "Dumbbell Bench Press", phase: "compound", pattern: "Horizontal Push", hasMedia: true },
 
+  // overcoming isometrics (Isaiah, 19 Dec): pushing or pulling as hard as
+  // possible against pins, a strap or a fixed bar, so the bar never moves.
+  { id: "e136", name: "Overcoming Isometric Squat", phase: "compound", pattern: "Squat", hasMedia: true },
+  { id: "e137", name: "Overcoming Isometric Bench Press", phase: "compound", pattern: "Horizontal Push", hasMedia: true },
+  { id: "e138", name: "Isometric Mid-Thigh Pull", phase: "compound", pattern: "Hinge", hasMedia: true },
+  { id: "e139", name: "Overcoming Isometric Deadlift", phase: "compound", pattern: "Hinge", hasMedia: true },
+  { id: "e140", name: "Overcoming Isometric Overhead Press", phase: "compound", pattern: "Vertical Push", hasMedia: true },
+  { id: "e141", name: "Overcoming Isometric Split Squat", phase: "compound", pattern: "Lunge", hasMedia: true },
+  { id: "e142", name: "Overcoming Isometric Lunge", phase: "compound", pattern: "Lunge", hasMedia: true },
+  { id: "e143", name: "Overcoming Isometric Row", phase: "compound", pattern: "Horizontal Pull", hasMedia: true },
+  { id: "e144", name: "Overcoming Isometric Pull-Up", phase: "compound", pattern: "Vertical Pull", hasMedia: true },
+  { id: "e145", name: "Overcoming Isometric Push-Up", phase: "compound", pattern: "Horizontal Push", hasMedia: true },
+  { id: "e146", name: "Overcoming Isometric Hip Thrust", phase: "hypertrophy", pattern: "Hinge", hasMedia: true },
+  { id: "e147", name: "Overcoming Isometric Hamstring Curl", phase: "hypertrophy", pattern: "Hinge", hasMedia: true },
+  { id: "e148", name: "Overcoming Isometric Calf Raise", phase: "hypertrophy", pattern: "Squat", hasMedia: true },
+  { id: "e149", name: "Overcoming Isometric Rotation", phase: "hypertrophy", pattern: "Rotation / Anti-Rotation", hasMedia: true },
+
   // explosive / power
   { id: "e20", name: "Power Clean", phase: "explosive", pattern: "Hinge", hasMedia: true },
   { id: "e21", name: "Box Jump", phase: "explosive", pattern: "Jump / Plyo", hasMedia: false },

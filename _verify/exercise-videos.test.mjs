@@ -47,6 +47,13 @@ test("coaches keep or swap each video, from a list of them all", () => {
   assert.ok(src.includes('"coach-exercise-videos": <ExerciseVideosPage'));
   assert.ok(src.includes("Keep video") && src.includes('"Swap video"'));
 });
+test("overcoming isometrics are in the exercise library", () => {
+  for (const n of ["Overcoming Isometric Squat", "Overcoming Isometric Bench Press", "Isometric Mid-Thigh Pull", "Overcoming Isometric Deadlift", "Overcoming Isometric Overhead Press", "Overcoming Isometric Row", "Overcoming Isometric Pull-Up"]) {
+    assert.ok(src.includes(`name: "${n}", phase:`), n);
+  }
+  const ids = [...src.matchAll(/\{ id: "(e\d+)", name:/g)].map(m => m[1]);
+  assert.equal(new Set(ids).size, ids.length, "exercise ids are unique");
+});
 test("the table: one row per exercise, row level security on, coaches write", () => {
   const sql = fs.readFileSync(path.join(here, "..", "supabase", "migrations", "025_exercise_videos.sql"), "utf8");
   assert.ok(sql.includes("enable row level security"));
