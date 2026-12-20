@@ -51,6 +51,7 @@ test("overcoming isometrics are in the exercise library", () => {
   for (const n of ["Overcoming Isometric Squat", "Overcoming Isometric Bench Press", "Isometric Mid-Thigh Pull", "Overcoming Isometric Deadlift", "Overcoming Isometric Overhead Press", "Overcoming Isometric Row", "Overcoming Isometric Pull-Up"]) {
     assert.ok(src.includes(`name: "${n}", phase:`), n);
   }
+  for (const n of ["Ab Wheel Rollout", "Neck Harness Extension", "Hang Power Clean", "Sprawl", "Turkish Get-Up"]) assert.ok(src.includes(`name: "${n}", phase:`), n);
   const ids = [...src.matchAll(/\{ id: "(e\d+)", name:/g)].map(m => m[1]);
   assert.equal(new Set(ids).size, ids.length, "exercise ids are unique");
 });
