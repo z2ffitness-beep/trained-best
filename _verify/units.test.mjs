@@ -26,7 +26,7 @@ const H = await load(APP, [
   { name: "KG_DISPLAY_STEP", kind: "const" },
   "displayWeight", "setInUnit",
   { name: "weightStepFor", kind: "const" },
-  "normalizeWeight", "wasLifted", "bestLoggedWeight",
+  "normalizeWeight", "wasLifted", "bestLoggedWeight", "normalizeExerciseName", "liftKey", { name: "LIFT_SPELLINGS", kind: "const" },
 ]);
 
 let passed = 0;

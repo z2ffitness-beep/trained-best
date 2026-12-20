@@ -11,7 +11,7 @@ const APP = path.join(here, "..", "src", "App.jsx");
 
 const H = await load(APP, [
   "normalizeWeight", "formatWeight", "normalizeReps", "formatSetResult",
-  "wasLifted", "topSetWeight", "lastLoggedSets", "lastWeightForSet",
+  "wasLifted", "topSetWeight", "lastLoggedSets", "normalizeExerciseName", "liftKey", { name: "LIFT_SPELLINGS", kind: "const" }, "lastWeightForSet",
   "sessionKey", "sessionLabel", "logProgramWeek", "sessionHistoryForDay", "setsFromSession",
   "lastPerformance", "lastMicrocycleSession", "formatSetHistory",
   "isTrackedPhase", "isTrackedExercise",

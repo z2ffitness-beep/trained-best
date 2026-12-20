@@ -24,7 +24,7 @@ const H = await load(APP, [
   { name: "LB_PER_KG", kind: "const" },
   "convertWeight", "wasLifted",
   { name: "COUNTS_THRESHOLD", kind: "const" },
-  "sessionCounts", "logCounts", "priorBest", "beatsBest",
+  "sessionCounts", "logCounts", "priorBest", "normalizeExerciseName", "liftKey", { name: "LIFT_SPELLINGS", kind: "const" }, "beatsBest",
   { name: "TYPO_MULTIPLE", kind: "const" },
   "looksLikeTypo", "workoutSetRows",
 ]);

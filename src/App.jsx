@@ -96,6 +96,58 @@ function normalizeExerciseName(name) {
     .replace(/\s+/g, " ");
 }
 
+// ---------- one lift, however it is written (Isaiah, 19 Dec) ----------
+//
+// "Other apps forgot my PRs." Records here are worked out from a client's
+// whole history, matched by exercise name, so a name written two ways split
+// one lift's history in two: "Pull Ups" and "Pull-Up", "Back Squat" and
+// "Barbell Back Squat", "DB Bench" and "Dumbbell Bench", "Back Squat Ramp-Up
+// Sets". The AI renames things this way all the time. This is the name a lift
+// is filed under, so every spelling of it shares one history and one record.
+//
+// It only folds spellings together. A different variation stays a different
+// lift, because its numbers are different: paused, tempo, eccentric, isometric,
+// front versus back, dumbbell versus barbell all keep their own records.
+const LIFT_SPELLINGS = [
+  [/\bdb\b/g, "dumbbell"], [/\bdbs\b/g, "dumbbell"], [/\bkb\b/g, "kettlebell"], [/\bkbs\b/g, "kettlebell"],
+  [/\bbb\b/g, "barbell"], [/\bez bar\b/g, "ez bar"], [/\bhex bar\b/g, "trap bar"], [/\btrapbar\b/g, "trap bar"],
+  [/\brdls?\b/g, "romanian deadlift"], [/\bsl\b/g, "single leg"], [/\bsa\b/g, "single arm"],
+  [/\bohp\b/g, "overhead press"], [/\bghr\b/g, "glute ham raise"], [/\brfess\b/g, "rear foot elevated split squat"],
+  [/\bbss\b/g, "bulgarian split squat"], [/\biso\b/g, "isometric"], [/\bmed ball\b/g, "medicine ball"],
+  [/\bpullups?\b/g, "pull up"], [/\bchinups?\b/g, "chin up"], [/\bpushups?\b/g, "push up"],
+  [/\bsitups?\b/g, "sit up"], [/\bstepups?\b/g, "step up"],
+  [/\b(pull|chin|push|sit|step) ups\b/g, "$1 up"],
+  [/\bbicep\b/g, "biceps"], [/\btricep\b/g, "triceps"],
+];
+function liftKey(name) {
+  let k = normalizeExerciseName(name);
+  if (!k) return "";
+  for (const [re, to] of LIFT_SPELLINGS) k = k.replace(re, to);
+  return k
+    .replace(/\b(ramp up|warm up|working|back off|top|heavy|light)( sets?)?$/g, " ")   // set notes, not a lift
+    .replace(/\bbarbell\b/g, " ")      // the default bar: "Barbell Back Squat" is the Back Squat
+    .split(/\s+/).filter(Boolean)
+    // plurals: "Pull Ups", "Bird Dogs", "Lunges"; not "press", "biceps" already settled
+    .map(w => (w.length > 3 && w.endsWith("s") && !w.endsWith("ss") && !/(biceps|triceps)$/.test(w) ? w.slice(0, -1) : w))
+    .join(" ");
+}
+const sameLift = (a, b) => !!a && !!b && liftKey(a) === liftKey(b);
+
+// Every row a query matches, a thousand at a time. Supabase hands back at
+// most 1,000 rows per request and says nothing about the rest, so a coach's
+// "every session from every client" quietly lost its oldest sessions, and
+// the records in them, once the roster had logged a thousand.
+async function selectAllRows(build, pageSize = 1000) {
+  const out = [];
+  for (let from = 0; from < 200000; from += pageSize) {
+    const { data, error } = await build().range(from, from + pageSize - 1);
+    if (error) return { data: out.length ? out : null, error };
+    out.push(...(data || []));
+    if (!data || data.length < pageSize) break;
+  }
+  return { data: out, error: null };
+}
+
 // Built once. Rebuilding this per render would walk every image key on every
 // paint of every exercise row.
 // ---------- finding the photo for a name a coach actually typed ----------
@@ -1014,10 +1066,10 @@ function topSetWeight(sets) {
 // set lighter — and that hint is the number the athlete loads the bar from.
 function lastLoggedSets(exerciseName, logs) {
   if (!exerciseName) return null;
-  const key = exerciseName.toLowerCase();
+  const key = liftKey(exerciseName);
   const ordered = [...(logs || [])].sort((a, b) => String(b.date || "").localeCompare(String(a.date || "")));
   for (const log of ordered) {
-    const match = (log.exercises || []).find(e => (e.name || "").toLowerCase() === key);
+    const match = (log.exercises || []).find(e => liftKey(e?.name) === key);
     const sets = (match?.sets || []).filter(wasLifted);
     if (sets.length) return { date: log.date, sets };
   }
@@ -1679,10 +1731,10 @@ const weightStepFor = unit => (unit === "kg" ? 2.5 : 5);
 // the app congratulating someone for a lift they did not make.
 function bestLoggedWeight(exerciseName, logs, unit = "lb") {
   if (!exerciseName) return null;
-  const key = String(exerciseName).toLowerCase();
+  const key = liftKey(exerciseName);
   let best = null;
   for (const log of logs || []) {
-    const match = (log?.exercises || []).find(e => String(e?.name || "").toLowerCase() === key);
+    const match = (log?.exercises || []).find(e => liftKey(e?.name) === key);
     for (const entry of match?.sets || []) {
       if (!wasLifted(entry) || typeof entry.weight !== "number") continue;
       const inUnit = displayWeight(entry.weight, entry.unit || "lb", unit);
@@ -1771,11 +1823,11 @@ function sessionCounts(setsCompleted, setsPrescribed) {
 // 110 kg squat below a 225 lb one.
 function priorBest(exerciseName, logs) {
   if (!exerciseName) return null;
-  const key = String(exerciseName).toLowerCase();
+  const key = liftKey(exerciseName);
   let weightLb = null;
   let reps = null;
   for (const log of logs || []) {
-    const match = (log?.exercises || []).find(e => String(e?.name || "").toLowerCase() === key);
+    const match = (log?.exercises || []).find(e => liftKey(e?.name) === key);
     for (const entry of match?.sets || []) {
       if (!wasLifted(entry) || typeof entry.weight !== "number") continue;
       const lb = convertWeight(entry.weight, entry.unit || "lb", "lb");
@@ -1901,10 +1953,10 @@ function looksLikeTypo(weight, otherWeights) {
 
 function exerciseHistory(exerciseName, logs) {
   if (!exerciseName) return [];
-  const key = String(exerciseName).toLowerCase();
+  const key = liftKey(exerciseName);
   const out = [];
   for (const log of logs || []) {
-    const match = (log?.exercises || []).find(e => String(e?.name || "").toLowerCase() === key);
+    const match = (log?.exercises || []).find(e => liftKey(e?.name) === key);
     if (!match) continue;
     const sets = (match.sets || []).filter(wasLifted);
     if (!sets.length) continue;
@@ -1965,10 +2017,10 @@ function trainedExercises(logs) {
     for (const entry of (log?.exercises || [])) {
       const name = entry?.name;
       if (!name || !(entry.sets || []).some(wasLifted)) continue;
-      // Keyed the same way exerciseHistory matches - case-insensitively - so
-      // "Back Squat" and "back squat" are one row with one count rather than
-      // two rows that both open the same merged history.
-      const key = String(name).toLowerCase();
+      // Keyed the same way exerciseHistory matches - by liftKey - so "Back
+      // Squat", "back squat" and "Barbell Back Squat" are one row with one
+      // count rather than rows that each hold part of the history.
+      const key = liftKey(name);
       const previous = byName.get(key);
       const date = String(log.date || "");
       byName.set(key, {
@@ -2144,8 +2196,8 @@ function sessionHistoryForDay(program, logs, dayName, currentWeek) {
 // reads it unchanged.
 function setsFromSession(session, exerciseName) {
   if (!session || !exerciseName) return null;
-  const key = String(exerciseName).toLowerCase();
-  const match = (session.log?.exercises || []).find(e => String(e?.name || "").toLowerCase() === key);
+  const key = liftKey(exerciseName);
+  const match = (session.log?.exercises || []).find(e => liftKey(e?.name) === key);
   const sets = (match?.sets || []).filter(wasLifted);
   if (!sets.length) return null;
   return {
@@ -33881,9 +33933,9 @@ function AppInner() {
         // did. Migration 003 already gave coaches SELECT on this table; it was
         // simply never asked for.
         const [{ data: logRows }, { data: progressRows }, { data: checkinRows }, { data: moveRows }] = await Promise.all([
-          supabase.from("workout_logs").select("*").in("user_id", ids).order("date", { ascending: false }),
-          supabase.from("progress_entries").select("*").in("user_id", ids).order("created_at", { ascending: true }),
-          supabase.from("session_checkins").select("*").in("user_id", ids).order("date", { ascending: false }),
+          selectAllRows(() => supabase.from("workout_logs").select("*").in("user_id", ids).order("date", { ascending: false }).order("id")),
+          selectAllRows(() => supabase.from("progress_entries").select("*").in("user_id", ids).order("created_at", { ascending: true }).order("id")),
+          selectAllRows(() => supabase.from("session_checkins").select("*").in("user_id", ids).order("date", { ascending: false }).order("id")),
           supabase.from("session_moves").select("*").in("user_id", ids),
         ]);
         (moveRows || []).forEach(m => {
@@ -34109,9 +34161,9 @@ function AppInner() {
         profile.active_program_id
           ? supabase.from("programs").select("*").eq("id", profile.active_program_id).single()
           : Promise.resolve({ data: null }),
-        supabase.from("workout_logs").select("*").eq("user_id", profile.id).order("created_at", { ascending: false }),
-        supabase.from("progress_entries").select("*").eq("user_id", profile.id).order("created_at", { ascending: true }),
-        supabase.from("session_checkins").select("*").eq("user_id", profile.id).order("date", { ascending: false }),
+        selectAllRows(() => supabase.from("workout_logs").select("*").eq("user_id", profile.id).order("created_at", { ascending: false }).order("id")),
+        selectAllRows(() => supabase.from("progress_entries").select("*").eq("user_id", profile.id).order("created_at", { ascending: true }).order("id")),
+        selectAllRows(() => supabase.from("session_checkins").select("*").eq("user_id", profile.id).order("date", { ascending: false }).order("id")),
         supabase.from("session_moves").select("*").eq("user_id", profile.id),
       ]);
 
@@ -34278,9 +34330,9 @@ function AppInner() {
     const { data: ids } = await supabase.from("profiles").select("id").eq("coach_id", authUserId);
     const athleteIds = (ids || []).map(r => r.id);
     if (!athleteIds.length) return;
-    const { data: rows } = await supabase
+    const { data: rows } = await selectAllRows(() => supabase
       .from("workout_logs").select("*").in("user_id", athleteIds)
-      .order("date", { ascending: false });
+      .order("date", { ascending: false }).order("id"));
     if (!rows) return;
     const byAthlete = {};
     const byActivity = {};

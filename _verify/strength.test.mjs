@@ -12,7 +12,7 @@ const APP = path.join(here, "..", "src", "App.jsx");
 const H = await load(APP, [
   "wasLifted", "topSetWeight", "formatWeight", "convertWeight",
   { name: "LB_PER_KG", kind: "const" },
-  "estimateOneRepMax", "exerciseHistory", "trainedExercises",
+  "estimateOneRepMax", "exerciseHistory", "normalizeExerciseName", "liftKey", { name: "LIFT_SPELLINGS", kind: "const" }, "trainedExercises",
   "strengthSummary", "trendPoints",
   { name: "E1RM_REP_CEILING", kind: "const" },
 ]);
