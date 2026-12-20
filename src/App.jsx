@@ -424,6 +424,118 @@ function hasExerciseImage(name) {
   return !!exerciseImage(name);
 }
 
+// ---------- exercise videos (Isaiah, 19 Dec 2026) ----------
+//
+// A short YouTube demo per exercise, found for him and checked by him: Keep or
+// Swap. Rows live in exercise_videos (migration 025), keyed like the photos, and
+// load once at sign-in into a plain map for the same reason the photos do: the
+// lookup runs on every exercise row of every screen.
+//
+// Played through YouTube's own embedded player (youtube-nocookie), which is how
+// YouTube lets other people's public videos be shown; nothing is downloaded.
+// Where there is no photo, the video's thumbnail stands in for one, so the
+// lists stop showing a blank icon.
+const EXERCISE_VIDEOS = {};
+
+async function loadExerciseVideos() {
+  const { data, error } = await supabase
+    .from("exercise_videos")
+    .select("name_key, display_name, youtube_id, start_s, end_s, status");
+  if (error) {
+    console.error("Couldn't load exercise videos:", error.message);
+    return 0;
+  }
+  (data || []).forEach(row => { EXERCISE_VIDEOS[row.name_key] = row; });
+  return (data || []).length;
+}
+
+// The same name with and without a plural, so "Bird Dogs" finds "Bird Dog".
+function exerciseVideo(name) {
+  if (!name) return null;
+  const key = normalizeExerciseName(name);
+  if (!key) return null;
+  return EXERCISE_VIDEOS[key]
+    || EXERCISE_VIDEOS[key.replace(/s$/, "")]
+    || EXERCISE_VIDEOS[key + "s"]
+    || null;
+}
+
+const youtubeThumb = (id) => `https://i.ytimg.com/vi/${id}/hqdefault.jpg`;
+
+// The picture to show in a list: the photo, else the demo's thumbnail.
+function exerciseThumb(name) {
+  const img = exerciseImage(name);
+  if (img) return img;
+  const v = exerciseVideo(name);
+  return v ? youtubeThumb(v.youtube_id) : null;
+}
+
+// What a coach pastes: a watch link, a youtu.be link, a Shorts link or an
+// embed link, with or without a start time (t=75, t=1m15s, start=75).
+function parseYouTubeLink(text) {
+  const s = String(text || "").trim();
+  const id = (s.match(/(?:youtu\.be\/|[?&]v=|\/shorts\/|\/embed\/|\/live\/)([A-Za-z0-9_-]{11})/) || [])[1]
+    || (/^[A-Za-z0-9_-]{11}$/.test(s) ? s : null);
+  if (!id) return null;
+  const t = (s.match(/[?&#](?:t|start)=([0-9hms]+)/) || [])[1];
+  let start = 0;
+  if (t) {
+    if (/^\d+$/.test(t)) start = Number(t);
+    else {
+      const part = (u) => Number((t.match(new RegExp("(\\d+)" + u)) || [])[1] || 0);
+      start = part("h") * 3600 + part("m") * 60 + part("s");
+    }
+  }
+  return { id, start };
+}
+
+function youtubeEmbedUrl(v, { autoplay = true } = {}) {
+  const p = new URLSearchParams({
+    autoplay: autoplay ? "1" : "0", mute: "1", playsinline: "1", rel: "0", modestbranding: "1",
+    loop: "1", playlist: v.youtube_id,
+  });
+  if (v.start_s) p.set("start", String(v.start_s));
+  if (v.end_s) p.set("end", String(v.end_s));
+  return `https://www.youtube-nocookie.com/embed/${v.youtube_id}?${p}`;
+}
+
+async function saveExerciseVideo(name, { id, start = 0, end = null, status = "kept" }, userId) {
+  const key = normalizeExerciseName(name);
+  if (!key) throw new Error("That exercise has no name.");
+  const row = { name_key: key, display_name: name, youtube_id: id, start_s: start || 0, end_s: end, status, added_by: userId || null, updated_at: new Date().toISOString() };
+  const { error } = await supabase.from("exercise_videos").upsert(row, { onConflict: "name_key" });
+  if (error) throw new Error(error.message || "Couldn't save that video.");
+  EXERCISE_VIDEOS[key] = { ...EXERCISE_VIDEOS[key], ...row };
+  return EXERCISE_VIDEOS[key];
+}
+
+// The demo itself: the thumbnail (or the coach's photo) with a play button,
+// and YouTube's player in its place once tapped, muted and looping.
+function ExerciseVideo({ video, poster = null, label = "Play demo", className = "", style = {} }) {
+  const [playing, setPlaying] = useState(false);
+  useEffect(() => { setPlaying(false); }, [video?.youtube_id]);
+  if (!video) return null;
+  if (playing) {
+    return (
+      <iframe title={label} src={youtubeEmbedUrl(video)} className={className}
+        style={{ width: "100%", height: "100%", border: 0, background: "#000", ...style }}
+        allow="autoplay; encrypted-media; picture-in-picture" allowFullScreen />
+    );
+  }
+  return (
+    <button onClick={(e) => { e.stopPropagation(); setPlaying(true); }} aria-label={label}
+      className={`relative w-full h-full flex items-center justify-center ${className}`} style={{ background: "#000", ...style }}>
+      <img src={poster || youtubeThumb(video.youtube_id)} alt="" loading="lazy" className="w-full h-full object-cover" style={{ opacity: 0.85 }} />
+      <span className="absolute inset-0 flex items-center justify-center">
+        <span className="rounded-full flex items-center justify-center gap-1.5 px-4 text-[14px] font-semibold shadow-lg"
+          style={{ height: 44, background: "rgba(0,0,0,.62)", color: "#fff", backdropFilter: "blur(4px)" }}>
+          <Play size={16} fill="#fff" /> {label}
+        </span>
+      </span>
+    </button>
+  );
+}
+
 // Every exercise name that already has a picture. Handed to the program
 // generator so it can prefer them, and used to flag the ones it invents.
 const IMAGE_BACKED_NAMES = Object.keys(EXERCISE_IMAGES).sort();
@@ -10404,8 +10516,8 @@ function ExerciseSwapModal({ open, onClose, currentExercise, exercises, onSwap, 
       className="w-full text-left rounded-lg p-3 flex items-center gap-3"
       style={{ background: C.bg, border: `1px solid ${highlight ? `${C.olive}66` : C.border}` }}>
       <div className="rounded-md w-9 h-9 flex items-center justify-center shrink-0 overflow-hidden" style={{ background: exerciseImage(exercise.name) ? PHOTO_TILE : C.panelAlt }}>
-        {exerciseImage(exercise.name)
-          ? <img src={exerciseImage(exercise.name)} alt={exercise.name} loading="lazy" className="w-full h-full object-contain" />
+        {exerciseThumb(exercise.name)
+          ? <img src={exerciseThumb(exercise.name)} alt={exercise.name} loading="lazy" className="w-full h-full object-contain" />
           : <Dumbbell size={15} style={{ color: C.faint }} />}
       </div>
       <div className="flex-1 min-w-0">
@@ -16599,7 +16711,7 @@ function ExercisePickerModal({ open, onClose, onPick, exercises, defaultPhase, o
         )}
         {list.map(ex => (
           <button key={ex.id} onClick={() => { onPick(ex); onClose(); }} className="w-full text-left rounded-lg p-3 flex items-center gap-3" style={{ background: C.bg, border: `1px solid ${C.border}` }}>
-            <div className="rounded-md w-10 h-10 flex items-center justify-center shrink-0 overflow-hidden" style={{ background: exerciseImage(ex.name) ? PHOTO_TILE : C.panelAlt }}>{exerciseImage(ex.name) ? <img src={exerciseImage(ex.name)} alt={ex.name} loading="lazy" className="w-full h-full object-contain" /> : <Dumbbell size={16} style={{ color: C.faint }} />}</div>
+            <div className="rounded-md w-10 h-10 flex items-center justify-center shrink-0 overflow-hidden" style={{ background: exerciseImage(ex.name) ? PHOTO_TILE : C.panelAlt }}>{exerciseThumb(ex.name) ? <img src={exerciseThumb(ex.name)} alt={ex.name} loading="lazy" className="w-full h-full object-contain" /> : <Dumbbell size={16} style={{ color: C.faint }} />}</div>
             <div className="flex-1 min-w-0">
               <div className="text-[15px] font-medium truncate" style={{ color: C.text }}>{ex.name}</div>
               <div className="text-[12.5px] truncate" style={{ color: C.sub }}>{ex.pattern}</div>
@@ -19224,6 +19336,17 @@ function CoachProfile({ state, setState, nav }) {
         <ProfileDetailsCard state={state} setState={setState} />
         <ThemePicker state={state} setState={setState} />
         <ChangePasswordCard />
+        {/* The demo videos found for each exercise, to cross-check (19 Dec). */}
+        <button onClick={() => nav.go("coach-exercise-videos")} className="w-full rounded-2xl p-4 mb-4 flex items-center gap-3 text-left" style={card()}>
+          <div className="w-10 h-10 rounded-xl flex items-center justify-center shrink-0" style={{ background: `${C.orange}1A` }}>
+            <Play size={18} style={{ color: C.orange }} />
+          </div>
+          <div className="flex-1 min-w-0">
+            <div className="text-[15px] font-semibold" style={{ color: C.text }}>Exercise videos</div>
+            <div className="text-[12.5px]" style={{ color: C.sub }}>Check the demo for each exercise: keep it or swap it</div>
+          </div>
+          <ChevronRight size={18} style={{ color: C.faint }} />
+        </button>
         <PhoneNotificationsCard userId={state.me.id} notify={{ ...(state.me?.intake?.notify || {}), forCoach: true }} onNotifyChange={(next) => saveNotifyPrefs(setState, next)} />
 
         <div className="text-[12.5px] uppercase tracking-[.16em] font-semibold mb-2.5" style={{ color: C.sub }}>More</div>
@@ -19672,7 +19795,7 @@ function AthleteDashboard({ state, setState, nav, isCoach, onSwitchMode }) {
             // corner. It says what today actually IS faster than the title
             // does, and costs nothing because the photo is already loaded.
             const leadPhoto = (todayDay.exercises || [])
-              .map(x => exerciseImage(state.exercises.find(e => e.id === x.exerciseId)?.name || x.name))
+              .map(x => exerciseThumb(state.exercises.find(e => e.id === x.exerciseId)?.name || x.name))
               .find(Boolean) || null;
             const week = myProgram ? programWeekFor(myProgram, today) : null;
             const dayNo = (myProgram?.days || []).findIndex(d => d.id === todayDay.id) + 1;
@@ -20610,8 +20733,8 @@ function SessionBlock({ block, showPhotoGaps = false, defaultOpen, exById, onExe
                 <button onClick={() => onExerciseClick({ ...ex, sets: x.sets, reps: x.reps, rpe: x.rpe, rest: x.rest, phase: x.phase })}
                   className="flex items-center gap-3 flex-1 min-w-0 text-left">
                   <div className="rounded-xl w-14 h-14 flex items-center justify-center shrink-0 overflow-hidden" style={{ background: exerciseImage(ex?.name) ? PHOTO_TILE : C.panelAlt }}>
-                    {exerciseImage(ex?.name)
-                      ? <img src={exerciseImage(ex.name)} alt={ex.name} loading="lazy" className="w-full h-full object-contain" />
+                    {exerciseThumb(ex?.name)
+                      ? <img src={exerciseThumb(ex.name)} alt={ex.name} loading="lazy" className="w-full h-full object-contain" />
                       : <Dumbbell size={16} style={{ color: C.faint }} />}
                   </div>
                   <div className="flex-1 min-w-0">
@@ -24518,7 +24641,12 @@ function Workout({ state, setState, nav, dayId, onExit = null, coachFor = null }
               itself guarantee the whole frame fits however the two interact. */}
           <div className="w-full flex items-center justify-center overflow-hidden"
             style={{ aspectRatio: "4 / 3", maxHeight: "min(38vh, 320px)", background: C.bg }}>
-            {exerciseImage(ex?.name)
+            {/* A demo video wins when there is one (19 Dec): a moving
+                demonstration says more than a still, and the coach's own photo
+                becomes its cover. */}
+            {exerciseVideo(ex?.name)
+              ? <ExerciseVideo video={exerciseVideo(ex.name)} poster={exerciseImage(ex.name)} label="Watch demo" />
+              : exerciseImage(ex?.name)
               ? <img src={exerciseImage(ex.name)} alt={ex.name} loading="lazy" className="max-w-full max-h-full object-contain" />
               : (
                 <div className="w-full h-full flex flex-col items-center justify-center gap-2 relative overflow-hidden"
@@ -27584,14 +27712,136 @@ function AthleteProfile({ state, setState, nav }) {
 // SHARED PAGES
 // ============================================================
 
+// Keep or Swap one exercise's demo. Swap takes any YouTube link, start time
+// included; the video it shows is the one athletes will see.
+function VideoControls({ name, userId, onChange, compact = false }) {
+  const [swapping, setSwapping] = useState(false);
+  const [link, setLink] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState("");
+  const video = exerciseVideo(name);
+  const save = async (fields) => {
+    setBusy(true); setErr("");
+    try { await saveExerciseVideo(name, fields, userId); setSwapping(false); setLink(""); onChange?.(); }
+    catch (e) { setErr(e.message || "Couldn't save that."); }
+    setBusy(false);
+  };
+  const submit = () => {
+    const parsed = parseYouTubeLink(link);
+    if (!parsed) { setErr("That doesn't look like a YouTube link."); return; }
+    save({ id: parsed.id, start: parsed.start, end: null, status: "kept" });
+  };
+  const btn = (bg, fg, border) => ({ height: 40, background: bg, color: fg, border: `1px solid ${border}` });
+  return (
+    <div className={compact ? "" : "mt-2"}>
+      <div className="flex gap-2">
+        {video && video.status !== "kept" && (
+          <button disabled={busy} onClick={() => save({ id: video.youtube_id, start: video.start_s, end: video.end_s, status: "kept" })}
+            className="flex-1 rounded-lg text-[14px] font-semibold flex items-center justify-center gap-1.5" style={btn(`${C.green}1A`, C.green, `${C.green}55`)}>
+            <Check size={15} /> Keep video
+          </button>
+        )}
+        {video && video.status === "kept" && !compact && (
+          <div className="flex-1 rounded-lg text-[13px] flex items-center justify-center gap-1.5" style={btn("transparent", C.green, C.border)}>
+            <Check size={14} /> Video checked
+          </div>
+        )}
+        <button disabled={busy} onClick={() => { setSwapping(v => !v); setErr(""); }}
+          className="flex-1 rounded-lg text-[14px] font-semibold flex items-center justify-center gap-1.5" style={btn(C.panel, C.text, C.border)}>
+          <RefreshCw size={14} /> {video ? "Swap video" : "Add video"}
+        </button>
+      </div>
+      {swapping && (
+        <div className="mt-2 flex gap-2">
+          <input autoFocus value={link} onChange={e => setLink(e.target.value)} onKeyDown={e => e.key === "Enter" && submit()}
+            placeholder="Paste a YouTube link" style={{ ...inputStyle, flex: 1, minWidth: 0 }} />
+          <button disabled={busy || !link.trim()} onClick={submit} className="rounded-lg px-4 text-[14px] font-semibold" style={{ background: C.orange, color: "#fff", opacity: link.trim() ? 1 : 0.5 }}>
+            {busy ? "Saving…" : "Save"}
+          </button>
+        </div>
+      )}
+      {swapping && <div className="text-[11.5px] mt-1" style={{ color: C.faint }}>A link with a start time (…?t=45) starts the demo there.</div>}
+      {err && <div className="text-[12.5px] mt-1.5" style={{ color: C.red }}>{err}</div>}
+    </div>
+  );
+}
+
+// Every exercise in the coach's programs with its demo, to cross-check: the
+// ones still to check first, Keep or Swap on each, a count at the top.
+function ExerciseVideosPage({ state, setState, nav }) {
+  const [filter, setFilter] = useState("check");
+  const [, bump] = useState(0);
+  const names = useMemo(() => {
+    const seen = new Map();
+    const add = (n) => { const k = normalizeExerciseName(n); if (k && !seen.has(k)) seen.set(k, n); };
+    (state.programs || []).forEach(p => (p.days || []).forEach(d => (d.exercises || []).forEach(x => {
+      add(state.exercises.find(e => e.id === x.exerciseId)?.name || x.name);
+      Object.values(x.byWeek || {}).forEach(w => w?.name && add(w.name));
+    })));
+    Object.values(EXERCISE_VIDEOS).forEach(v => add(v.display_name));
+    return [...seen.values()].sort((a, b) => a.localeCompare(b));
+  }, [state.programs, state.exercises]);
+  const rows = names.map(n => ({ name: n, video: exerciseVideo(n) }));
+  const kept = rows.filter(r => r.video?.status === "kept").length;
+  const toCheck = rows.filter(r => r.video && r.video.status !== "kept").length;
+  const missing = rows.filter(r => !r.video).length;
+  const shown = rows.filter(r => filter === "all" ? true : filter === "missing" ? !r.video : filter === "kept" ? r.video?.status === "kept" : r.video && r.video.status !== "kept");
+  const refresh = () => { bump(n => n + 1); setState(s => ({ ...s, photoVersion: (s.photoVersion || 0) + 1 })); };
+  return (
+    <div className="px-5 pt-4 pb-28 max-w-3xl mx-auto">
+      <TopBar title="Exercise videos" onBack={() => nav.back ? nav.back() : nav.go("coach-profile")} />
+      <div className="rounded-2xl p-4 mb-4" style={card()}>
+        <div className="text-[15px] font-semibold" style={{ color: C.text }}>{kept} of {rows.length} checked</div>
+        <div className="h-2 rounded-full mt-2 overflow-hidden" style={{ background: C.panelAlt }}>
+          <div className="h-full rounded-full" style={{ width: `${rows.length ? (kept / rows.length) * 100 : 0}%`, background: C.green }} />
+        </div>
+        <div className="text-[12.5px] mt-2" style={{ color: C.sub }}>Tap a video to watch it, then Keep it or Swap in a better one.</div>
+      </div>
+      <div className="mb-3">
+        <SegmentedTabs value={filter} onChange={setFilter} options={[
+          { key: "check", label: `To check (${toCheck})` },
+          { key: "kept", label: `Checked (${kept})` },
+          { key: "missing", label: `None (${missing})` },
+          { key: "all", label: "All" },
+        ]} />
+      </div>
+      {shown.length === 0 && (
+        <div className="rounded-xl p-6 text-center text-[14px]" style={{ ...card(), color: C.sub }}>
+          {filter === "check" ? "All checked." : "Nothing here."}
+        </div>
+      )}
+      <div className="grid gap-3" style={{ gridTemplateColumns: "repeat(auto-fill, minmax(260px, 1fr))" }}>
+        {shown.map(({ name, video }) => (
+          <div key={name} className="rounded-2xl overflow-hidden" style={card()}>
+            <div style={{ aspectRatio: "16 / 9", background: C.panelAlt }}>
+              {video
+                ? <ExerciseVideo video={video} poster={null} label="Watch" />
+                : <div className="w-full h-full flex items-center justify-center text-[12.5px]" style={{ color: C.faint }}>No video yet</div>}
+            </div>
+            <div className="p-3">
+              <div className="flex items-center justify-between gap-2 mb-2">
+                <div className="text-[14.5px] font-semibold truncate" style={{ color: C.text }}>{name}</div>
+                {video?.status === "kept" && <Check size={16} style={{ color: C.green }} />}
+              </div>
+              <VideoControls name={name} userId={state.me?.id} onChange={refresh} compact />
+            </div>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
 function ExerciseDetailModal({ open, onClose, exercise, canAddPhoto, userId, onPhotoAdded }) {
   // Hooks before the early return, or the count changes with `exercise`.
   const fileRef = useRef(null);
   const [uploading, setUploading] = useState(false);
   const [photoError, setPhotoError] = useState("");
+  const [, bump] = useState(0);
 
   if (!exercise) return null;
   const img = exerciseImage(exercise.name);
+  const video = exerciseVideo(exercise.name);
 
   const pickPhoto = async (e) => {
     const file = e.target.files?.[0];
@@ -27619,7 +27869,9 @@ function ExerciseDetailModal({ open, onClose, exercise, canAddPhoto, userId, onP
           and the picture is never taller than the phone it's on. */}
       <div className="rounded-xl overflow-hidden mb-4 -mx-5 -mt-5 flex items-center justify-center"
         style={{ aspectRatio: "4 / 3", maxHeight: "38vh", background: `linear-gradient(135deg, ${accent}33, ${C.bg})` }}>
-        {img
+        {video
+          ? <ExerciseVideo video={video} poster={img} label="Watch demo" />
+          : img
           ? <img src={img} alt={exercise.name} loading="lazy" className="w-full h-full object-contain" />
           : (
             <div className="w-full h-full flex flex-col items-center justify-center gap-2">
@@ -27642,6 +27894,7 @@ function ExerciseDetailModal({ open, onClose, exercise, canAddPhoto, userId, onP
           {photoError && (
             <div className="rounded-lg p-2.5 mt-2 text-[12.5px]" style={{ background: `${C.red}14`, border: `1px solid ${C.red}55`, color: C.red }}>{photoError}</div>
           )}
+          <VideoControls name={exercise.name} userId={userId} onChange={() => { bump(n => n + 1); onPhotoAdded?.(); }} />
         </div>
       )}
       <div className="mb-1 text-xl font-bold" style={{ fontFamily: DISPLAY, color: C.text }}>{exercise.name}</div>
@@ -27766,8 +28019,8 @@ function ExerciseLibraryPage({ state, setState, nav, isCoach, myUserId }) {
         </button>
       )}
       <div className="h-24 flex items-center justify-center overflow-hidden" style={{ background: exerciseImage(ex.name) ? PHOTO_TILE : C.panelAlt }}>
-        {exerciseImage(ex.name)
-          ? <img src={exerciseImage(ex.name)} alt={ex.name} loading="lazy" className="w-full h-full object-contain" />
+        {exerciseThumb(ex.name)
+          ? <img src={exerciseThumb(ex.name)} alt={ex.name} loading="lazy" className="w-full h-full object-contain" />
           : (
             <div className="w-full h-full flex items-center justify-center"
               style={{ background: `linear-gradient(135deg, ${phaseAccents[ex.phase] || C.steel}22, ${C.bg})` }}>
@@ -28509,7 +28762,7 @@ function ProgramBoardDay({ day, week, program, plan, authored, exById, onExercis
           {b.items.map((x, i) => {
             const ex = exById(x.exerciseId);
             const name = ex?.name || x.name || "Exercise";
-            const img = exerciseImage(name);
+            const img = exerciseThumb(name);
             return (
               <button key={x.id || i} onClick={() => (onEditExercise
                   ? onEditExercise({ item: x, day, week, name })
@@ -33495,8 +33748,8 @@ function AppInner() {
     // Before the coach/athlete split, because both sides show the same photos:
     // an athlete needs them in their workout, a coach needs them to see which
     // movements still have none.
-    const photoCount = await loadExercisePhotos();
-    if (photoCount) setState(s => ({ ...s, photoVersion: (s.photoVersion || 0) + 1 }));
+    const [photoCount, videoCount] = await Promise.all([loadExercisePhotos(), loadExerciseVideos()]);
+    if (photoCount || videoCount) setState(s => ({ ...s, photoVersion: (s.photoVersion || 0) + 1 }));
 
     // Follows the user across devices. localStorage only knows what THIS
     // browser last chose; the profile is the record that travels.
@@ -34592,6 +34845,7 @@ function AppInner() {
     "coach-session": <CoachSession state={state} setState={setState} nav={nav} athleteId={navParam} />,
     "coach-messages": <CoachMessages state={state} setState={setState} nav={nav} myUserId={authUserId} />,
     "coach-profile": <CoachProfile state={state} setState={setState} nav={nav} />,
+    "coach-exercise-videos": <ExerciseVideosPage state={state} setState={setState} nav={nav} />,
     "athlete-dashboard": <AthleteDashboard state={state} setState={setState} nav={nav}
       isCoach={authed === "coach"} onSwitchMode={authed === "coach" ? setTraining : null} />,
     "athlete-program": <MyWorkoutTab state={state} setState={setState} nav={nav} />,
